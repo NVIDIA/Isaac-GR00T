@@ -74,6 +74,9 @@ REQUIRED_EXPORT_METADATA_KEYS = (
     "precision",
 )
 
+# Per-program I/O that export_executorch_n1d7.py writes and executorch_model_forward.py reads.
+EXECUTORCH_IO_KEY = "executorch_io"
+
 
 def validate_export_metadata(
     metadata: dict[str, Any],
@@ -199,11 +202,11 @@ def assert_engine_matches_policy(
     if engine_ah is not None and policy_ah is not None and engine_ah != policy_ah:
         sa_note = f" (baked into sa_seq_len={engine_sa})" if engine_sa is not None else ""
         raise ValueError(
-            f"{source}: TRT engine bundle at {engine_path} was built for "
+            f"{source}: the export at {engine_path} was built for "
             f"action_horizon={engine_ah}{sa_note}, but the loaded policy has "
-            f"action_horizon={policy_ah}. The engine and policy disagree on "
-            "chunk size; re-export/rebuild the engines for this model, or load "
-            "the model the engines were built from."
+            f"action_horizon={policy_ah}. The export and policy disagree on "
+            "chunk size; re-export (and rebuild the TensorRT engines) for this "
+            "model, or load the model the export was built from."
         )
     return metadata
 
@@ -352,6 +355,7 @@ def assert_exec_horizon_within_model(
 __all__ = [
     "EXPORT_METADATA_SCHEMA_VERSION",
     "REQUIRED_EXPORT_METADATA_KEYS",
+    "EXECUTORCH_IO_KEY",
     "validate_export_metadata",
     "load_export_metadata",
     "assert_engine_matches_policy",
