@@ -2178,6 +2178,8 @@ def main(args):
         raise ValueError(
             "--execution-profile optimized requires --export-mode action_head or full_pipeline"
         )
+    if any(Path(args.output_dir).glob("*.pte")):
+        raise ValueError(f"{args.output_dir} holds ExecuTorch programs; use a fresh --output-dir.")
 
     # Per-component precision tags come from the shared policy table so export,
     # engine build, and runtime can never disagree on artifact names.
