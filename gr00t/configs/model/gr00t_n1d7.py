@@ -91,7 +91,7 @@ class Gr00tN1d7Config(PretrainedConfig):
     diffusion_model_cfg: dict = field(
         default_factory=lambda: {
             "positional_embeddings": None,
-            "num_layers": 16,
+            "num_layers": 8,
             "num_attention_heads": 32,
             "attention_head_dim": 48,
             "norm_type": "ada_norm",
@@ -112,7 +112,7 @@ class Gr00tN1d7Config(PretrainedConfig):
     # Training parameters
     tune_projector: bool = True
     tune_diffusion_model: bool = True
-    tune_vlln: bool = True
+    tune_vlln: bool = False
 
     # State augmentation parameters
     state_dropout_prob: float = 0.8  # State dropout probability

@@ -29,8 +29,8 @@ from gr00t.model.gr00t_n1d7.gr00t_n1d7 import Gr00tN1d7
 from gr00t.model.gr00t_n1d7.processing_gr00t_n1d7 import Gr00tN1d7Processor
 from gr00t.model.registry import register_model
 from gr00t.utils.dist_utils import run_or_wait_on_rank0
-
-
+from gr00t.model.modules.dit import AlternateVLDiT
+from gr00t.model.modules.dit import DiT
 # Convert tensors to lists for JSON serialization
 def convert_tensors_to_lists(obj):
     """Recursively convert tensors to lists in nested dictionaries/lists."""
@@ -118,6 +118,33 @@ class Gr00tN1d7Pipeline(ModelPipeline):
                     "Checkpoint weight mismatch for "
                     f"{self.config.training.start_from_checkpoint}:\n" + "\n".join(errors)
                 )
+                        # Reinitialize only the DiT; keep the checkpoint's other weights.
+            dit_config = dict(self.config.model.diffusion_model_cfg)
+            dit_class = (
+                AlternateVLDiT
+                if self.config.model.use_alternate_vl_dit
+                else DiT
+            )
+            dit_kwargs = {
+                **dit_config,
+                "cross_attention_dim": self.config.model.backbone_embedding_dim,
+            }
+            if dit_class is AlternateVLDiT:
+                dit_kwargs["attend_text_every_n_blocks"] = (
+                    self.config.model.attend_text_every_n_blocks
+                )
+
+            old_dit = model.action_head.model
+            reference_parameter = next(old_dit.parameters())
+            new_dit = dit_class(**dit_kwargs).to(
+                device=reference_parameter.device,
+                dtype=reference_parameter.dtype,
+            )
+            new_dit.requires_grad_(self.config.model.tune_diffusion_model)
+
+            model.action_head.model = new_dit
+            model.config.diffusion_model_cfg = dit_config
+            model.action_head.config.diffusion_model_cfg = dit_config
 
         else:
             model = self.model_class(

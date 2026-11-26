@@ -121,7 +121,11 @@ class Config:
 
     def load_dict(self, data: dict):
         if "model" in data:
-            self.model = self.model.__class__(**data["model"])
+            model_data = dict(data["model"])
+            for key in ("image_crop_size", "image_target_size"):
+                if isinstance(model_data.get(key), list):
+                    model_data[key] = tuple(model_data[key])
+            self.model = self.model.__class__(**model_data)
         if "data" in data:
             self.data = DataConfig(**data["data"])
             # Ensure nested datasets are converted to dataclass instances
