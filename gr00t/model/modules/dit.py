@@ -14,6 +14,7 @@
 # limitations under the License.
 
 from contextlib import nullcontext
+from functools import partial
 import os
 from typing import Optional
 
@@ -24,6 +25,7 @@ from diffusers.models.embeddings import SinusoidalPositionalEmbedding, TimestepE
 import torch
 from torch import nn
 import torch.nn.functional as F
+import torch.utils.checkpoint
 
 
 def _is_spark_sm121() -> bool:
@@ -79,6 +81,13 @@ def _mask_hidden_states(
     if hidden_attention_mask is None:
         return hidden_states
     return hidden_states * hidden_attention_mask.unsqueeze(-1).to(dtype=hidden_states.dtype)
+
+
+def _maybe_checkpoint(module: nn.Module, block: nn.Module):
+    """Return ``block``, wrapped in activation checkpointing if ``module`` has it enabled."""
+    if module.gradient_checkpointing and module.training and torch.is_grad_enabled():
+        return partial(torch.utils.checkpoint.checkpoint, block, use_reentrant=False)
+    return block
 
 
 class TimestepEncoder(nn.Module):
@@ -336,6 +345,7 @@ class DiT(ModelMixin, ConfigMixin):
 
         # Process through transformer blocks
         for idx, block in enumerate(self.transformer_blocks):
+            block = _maybe_checkpoint(self, block)
             if idx % 2 == 1 and self.config.interleave_self_attention:
                 hidden_states = block(
                     hidden_states,
@@ -416,6 +426,7 @@ class AlternateVLDiT(DiT):
 
         # Process through transformer blocks
         for idx, block in enumerate(self.transformer_blocks):
+            block = _maybe_checkpoint(self, block)
             if idx % 2 == 1:
                 # Self-attention blocks
                 hidden_states = block(
@@ -534,6 +545,7 @@ class SelfAttentionTransformer(ModelMixin, ConfigMixin):
 
         # Process through transformer blocks
         for idx, block in enumerate(self.transformer_blocks):
+            block = _maybe_checkpoint(self, block)
             hidden_states = block(hidden_states, attention_mask=attention_mask)
             all_hidden_states.append(hidden_states)
 

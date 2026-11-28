@@ -15,7 +15,7 @@
 
 """Test the transformer modules in gr00t.model.modules.dit."""
 
-from gr00t.model.modules.dit import SelfAttentionTransformer
+from gr00t.model.modules.dit import AlternateVLDiT, DiT, SelfAttentionTransformer
 import pytest
 import torch
 
@@ -71,3 +71,48 @@ def test_all_true_mask_matches_no_mask(self_attention):
         masked = self_attention(hidden_states, attention_mask=torch.ones(2, REAL, dtype=torch.bool))
 
     torch.testing.assert_close(unmasked, masked)
+
+
+@pytest.mark.parametrize("cls", [DiT, AlternateVLDiT, SelfAttentionTransformer])
+def test_gradient_checkpointing_wraps_every_block(cls, monkeypatch):
+    """With the flag on, every block runs under checkpoint and gradients do not change."""
+    calls = []
+    real = torch.utils.checkpoint.checkpoint
+    monkeypatch.setattr(
+        torch.utils.checkpoint, "checkpoint", lambda *a, **k: calls.append(1) or real(*a, **k)
+    )
+
+    torch.manual_seed(0)
+    kwargs = dict(num_attention_heads=HEADS, attention_head_dim=HEAD_DIM, num_layers=4, dropout=0.0)
+    hidden = torch.randn(2, REAL, HIDDEN)
+    if cls is SelfAttentionTransformer:
+        model, inputs = cls(**kwargs, positional_embeddings=None), {}
+    else:
+        model = cls(**kwargs, output_dim=4, interleave_self_attention=True, cross_attention_dim=32)
+        inputs = dict(
+            encoder_hidden_states=torch.randn(2, 6, 32),
+            timestep=torch.tensor([1, 500]),
+        )
+        if cls is AlternateVLDiT:
+            inputs["image_mask"] = torch.arange(6).expand(2, -1) < 3
+            inputs["backbone_attention_mask"] = torch.ones(2, 6, dtype=torch.bool)
+
+    def grads():
+        model.zero_grad()
+        model(hidden, **inputs).sum().backward()
+        return [p.grad.clone() for p in model.parameters() if p.grad is not None]
+
+    model.train()
+    plain = grads()
+    assert not calls
+
+    model.enable_gradient_checkpointing()
+    checkpointed = grads()
+    assert len(calls) == len(model.transformer_blocks)
+    for a, b in zip(plain, checkpointed, strict=True):
+        torch.testing.assert_close(a, b)
+
+    calls.clear()
+    model.eval()
+    model(hidden, **inputs)
+    assert not calls
