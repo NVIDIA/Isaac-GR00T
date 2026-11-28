@@ -58,6 +58,9 @@ class FinetuneConfig:
     tune_diffusion_model: bool = True
     """If True, fine-tune the diffusion-based action decoder (if present in the model)."""
 
+    diffusion_num_layers: int | None = None
+    """Override the number of DiT layers; None keeps the base model configuration."""
+
     state_dropout_prob: float = 0.2
     """
     Dropout probability applied to state inputs for regularization during training.

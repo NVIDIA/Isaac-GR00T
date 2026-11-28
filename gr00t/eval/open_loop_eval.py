@@ -15,6 +15,7 @@
 
 from copy import deepcopy
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 import logging
 from pathlib import Path
 import re
@@ -29,6 +30,7 @@ from gr00t.eval._horizon_contract import PolicyHorizonSpec, migrate_deprecated_a
 from gr00t.policy import BasePolicy
 from gr00t.policy.gr00t_policy import Gr00tPolicy
 from gr00t.policy.server_client import PolicyClient
+from gr00t.utils.model_metrics import append_model_metrics, resolve_metrics_output_dir
 from matplotlib import pyplot as plt
 import numpy as np
 import pandas as pd
@@ -272,6 +274,9 @@ class ArgsConfig:
     modality_keys: list[str] | None = None
     """List of modality keys to plot. If None, plot all keys."""
 
+    metrics_output_dir: str | None = None
+    """Directory for model_metrics.json. Defaults to the local model directory."""
+
 
 def main(args: ArgsConfig):
     args.embodiment_tag = EmbodimentTag.resolve(args.embodiment_tag)
@@ -334,6 +339,7 @@ def main(args: ArgsConfig):
 
     all_mse = []
     all_mae = []
+    trajectory_metrics = []
 
     for traj_id in args.traj_ids:
         if traj_id >= len(dataset):
@@ -354,12 +360,46 @@ def main(args: ArgsConfig):
         logging.info(f"MSE for trajectory {traj_id}: {mse}, MAE: {mae}")
         all_mse.append(mse)
         all_mae.append(mae)
+        trajectory_metrics.append(
+            {
+                "trajectory_id": traj_id,
+                "unnormalized_action_mse": float(mse),
+                "unnormalized_action_mae": float(mae),
+            }
+        )
 
     if all_mse:
-        avg_mse = np.mean(np.array(all_mse))
-        avg_mae = np.mean(np.array(all_mae))
+        avg_mse = float(np.mean(np.array(all_mse)))
+        avg_mae = float(np.mean(np.array(all_mae)))
         logging.info(f"Average MSE across all trajs: {avg_mse}")
         logging.info(f"Average MAE across all trajs: {avg_mae}")
+
+        metrics_output_dir = resolve_metrics_output_dir(args.model_path, args.metrics_output_dir)
+        if metrics_output_dir is None:
+            logging.warning(
+                "Metrics report not saved: model_path is not a local directory. "
+                "Set --metrics-output-dir to save it."
+            )
+        else:
+            report_path = append_model_metrics(
+                metrics_output_dir,
+                "open_loop_evaluations",
+                {
+                    "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+                    "model_path": args.model_path,
+                    "dataset_path": args.dataset_path,
+                    "embodiment_tag": args.embodiment_tag.value,
+                    "checkpoint_step": global_step,
+                    "trajectory_count": len(trajectory_metrics),
+                    "steps_requested": args.steps,
+                    "execution_horizon": args.execution_horizon,
+                    "denoising_steps": args.denoising_steps,
+                    "average_unnormalized_action_mse": avg_mse,
+                    "average_unnormalized_action_mae": avg_mae,
+                    "per_trajectory": trajectory_metrics,
+                },
+            )
+            logging.info(f"Saved model metrics to {report_path}")
     else:
         logging.info("No valid trajectories were evaluated.")
     logging.info("Done")

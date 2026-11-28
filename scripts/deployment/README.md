@@ -549,3 +549,15 @@ shared precision/artifact configuration remain separate modules.
 - If cosine < 0.99: check that LLM export does NOT include the final RMSNorm (backbone returns pre-norm `hidden_states[-1]`)
 - If output magnitude is ~12x too small: this is the norm bug — see above
 - Run `build_trt_pipeline.py --steps verify --export-mode action_head` first to isolate backbone vs action head drift
+
+## Added for study purposes
+
+Inference benchmarks, closed-loop rollouts, and open-loop evaluations append results to
+`model_metrics.json` in the local model directory. The report retains DiT,
+action-head, total, and trainable parameter counts; latency summaries; PyTorch
+CUDA allocator peak memory; rollout success rates; and per-trajectory and
+average open-loop action MSE/MAE. Repeated runs are kept as separate entries.
+For a model loaded from a remote identifier, pass
+`--metrics-output-dir <model-output-dir>` to the corresponding command. CUDA
+memory values measure PyTorch allocator usage, not total process or TensorRT
+engine memory.

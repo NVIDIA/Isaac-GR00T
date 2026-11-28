@@ -50,12 +50,14 @@ Usage:
 """
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import gc
 import hashlib
 import json
 import math
 import os
 from pathlib import Path
+import platform
 import sys
 import time
 
@@ -66,6 +68,7 @@ from gr00t.data.embodiment_tags import EmbodimentTag
 from gr00t.data.types import MessageType, VLAStepData
 from gr00t.deployment.modes import BenchmarkMode
 from gr00t.policy.gr00t_policy import Gr00tPolicy
+from gr00t.utils.model_metrics import append_model_metrics, resolve_metrics_output_dir
 import numpy as np
 import torch
 import tyro
@@ -357,6 +360,54 @@ def benchmark_backend(policy, observation, num_iterations, warmup, flat_e2e, pro
     return components
 
 
+def benchmark_backend_with_memory(
+    policy, observation, num_iterations, warmup, flat_e2e, processing
+):
+    memory_before = None
+    if torch.cuda.is_available():
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
+        memory_before = {
+            "allocated_bytes": torch.cuda.memory_allocated(),
+            "reserved_bytes": torch.cuda.memory_reserved(),
+        }
+
+    components = benchmark_backend(
+        policy, observation, num_iterations, warmup, flat_e2e, processing
+    )
+
+    if memory_before is None:
+        return components, None
+
+    torch.cuda.synchronize()
+    peak_allocated = torch.cuda.max_memory_allocated()
+    peak_reserved = torch.cuda.max_memory_reserved()
+    memory = {
+        "measurement": "PyTorch CUDA allocator; includes model weights",
+        "baseline_allocated_bytes": memory_before["allocated_bytes"],
+        "peak_allocated_bytes": peak_allocated,
+        "peak_incremental_allocated_bytes": max(
+            0, peak_allocated - memory_before["allocated_bytes"]
+        ),
+        "baseline_reserved_bytes": memory_before["reserved_bytes"],
+        "peak_reserved_bytes": peak_reserved,
+        "peak_incremental_reserved_bytes": max(0, peak_reserved - memory_before["reserved_bytes"]),
+    }
+    return components, memory
+
+
+def _count_parameters(module):
+    return sum(parameter.numel() for parameter in module.parameters())
+
+
+def _summarize_latency(samples):
+    return {
+        "median_ms": float(np.median(samples)),
+        "p95_ms": float(np.percentile(samples, 95)),
+        "mean_ms": float(np.mean(samples)),
+    }
+
+
 def print_markdown_table(results, device_name, denoising_steps):
     """Print results as a markdown table using median for robustness."""
     print("\n" + "=" * 100)
@@ -419,6 +470,9 @@ class BenchmarkConfig:
     use_trajectory: bool = False
     """Benchmark on full trajectory instead of single data point. This cycles through all steps in an episode for more realistic benchmarking."""
 
+    metrics_output_dir: str | None = None
+    """Directory for model_metrics.json. Defaults to the local model directory."""
+
 
 def main(args: BenchmarkConfig | None = None):
     if args is None:
@@ -461,6 +515,19 @@ def main(args: BenchmarkConfig | None = None):
 
     denoising_steps = policy.model.action_head.num_inference_timesteps
     action_horizon = policy.model.action_head.action_horizon
+    model_metadata = {
+        "parameter_counts": {
+            "total": _count_parameters(policy.model),
+            "trainable": sum(
+                parameter.numel()
+                for parameter in policy.model.parameters()
+                if parameter.requires_grad
+            ),
+            "action_head": _count_parameters(policy.model.action_head),
+            "dit": _count_parameters(policy.model.action_head.model),
+        },
+        "dit_config": dict(policy.model.config.diffusion_model_cfg),
+    }
     print(f"Action Horizon: {action_horizon}")
     print(f"Denoising Steps: {denoising_steps}")
 
@@ -599,6 +666,7 @@ def main(args: BenchmarkConfig | None = None):
     del processed
     effective_warmup = max(args.warmup, 10)
     results = {}
+    memory_results = {}
 
     shared_data_processing_times = None
     if not args.flat_e2e:
@@ -610,8 +678,6 @@ def main(args: BenchmarkConfig | None = None):
         print("\n" + "-" * 50)
         print("Benchmarking Data Processing (shared across all modes)...")
         print("-" * 50)
-
-        import platform
 
         processing_contract = {
             "device": torch.cuda.get_device_name(0),
@@ -651,7 +717,7 @@ def main(args: BenchmarkConfig | None = None):
     print("Benchmarking PyTorch Eager...")
     print("-" * 50)
 
-    components = benchmark_backend(
+    components, memory_results["PyTorch Eager"] = benchmark_backend_with_memory(
         policy,
         observation,
         args.num_iterations,
@@ -696,7 +762,7 @@ def main(args: BenchmarkConfig | None = None):
         )
 
         # Compilation occurs during untimed warmup, with the same count as other modes.
-        components = benchmark_backend(
+        components, memory_results["torch.compile"] = benchmark_backend_with_memory(
             policy_compiled,
             observation,
             args.num_iterations,
@@ -752,7 +818,7 @@ def main(args: BenchmarkConfig | None = None):
 
         # TensorRT needs extra warmup for engine initialization and CUDA context setup
         trt_warmup = effective_warmup
-        components = benchmark_backend(
+        components, memory_results[trt_label] = benchmark_backend_with_memory(
             policy_trt,
             observation,
             args.num_iterations,
@@ -809,6 +875,41 @@ def main(args: BenchmarkConfig | None = None):
             print(f"  Backbone:        {np.median(data['backbone']):.2f} ms (median)")
         if not args.flat_e2e:
             print(f"  Action Head:     {np.median(data['action_head']):.2f} ms (median)")
+
+    metrics_output_dir = resolve_metrics_output_dir(args.model_path, args.metrics_output_dir)
+    if metrics_output_dir is None:
+        print(
+            "Metrics report not saved: model_path is not a local directory. "
+            "Set --metrics-output-dir to save it."
+        )
+    else:
+        backend_metrics = {}
+        for mode, data in results.items():
+            latencies = {name: _summarize_latency(samples) for name, samples in data.items()}
+            backend_metrics[mode] = {
+                "latency": latencies,
+                "gpu_memory": memory_results[mode],
+            }
+
+        report_path = append_model_metrics(
+            metrics_output_dir,
+            "inference_benchmarks",
+            {
+                "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+                "model_path": os.path.abspath(args.model_path),
+                "dataset_path": args.dataset_path,
+                "device": device_name,
+                "host": platform.node(),
+                "batch_size": args.batch_size,
+                "denoising_steps": denoising_steps,
+                "num_iterations": args.num_iterations,
+                "warmup_iterations": effective_warmup,
+                "flat_e2e": args.flat_e2e,
+                "backends": backend_metrics,
+            },
+            model_metadata=model_metadata,
+        )
+        print(f"Saved model metrics to {report_path}")
 
     print("\n" + "=" * 100)
     if policy_trt is not None:

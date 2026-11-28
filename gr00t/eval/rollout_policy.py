@@ -16,6 +16,7 @@
 from collections import defaultdict
 from contextlib import nullcontext
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 import sys
@@ -30,6 +31,7 @@ from gr00t.eval.sim.env_utils import get_embodiment_tag_from_env_name
 from gr00t.eval.sim.wrapper.multistep_wrapper import MultiStepWrapper
 from gr00t.policy import BasePolicy
 from gr00t.utils.determinism import seed_everything
+from gr00t.utils.model_metrics import append_model_metrics, resolve_metrics_output_dir
 import gymnasium as gym
 import numpy as np
 from tqdm import tqdm
@@ -669,6 +671,9 @@ class RolloutConfig:
     robocasa_split: str = ""
     """Optional RoboCasa/RoboCasa365 split forwarded to the simulator."""
 
+    metrics_output_dir: str | None = None
+    """Directory for model_metrics.json. Defaults to the local model directory."""
+
 
 if __name__ == "__main__":
     args = tyro.cli(RolloutConfig)
@@ -699,4 +704,32 @@ if __name__ == "__main__":
         robocasa_split=args.robocasa_split,
     )
     print("results: ", results)
-    print("success rate: ", np.mean(results[1]))
+    successes = np.asarray(results[1], dtype=bool)
+    success_rate = float(np.mean(successes))
+    print("success rate: ", success_rate)
+
+    metrics_output_dir = resolve_metrics_output_dir(
+        args.model_path or None, args.metrics_output_dir
+    )
+    if metrics_output_dir is None:
+        print("Metrics report not saved: provide a local --model-path or --metrics-output-dir.")
+    else:
+        report_path = append_model_metrics(
+            metrics_output_dir,
+            "rollout_evaluations",
+            {
+                "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+                "model_path": args.model_path or None,
+                "environment": args.env_name,
+                "success_rate": success_rate,
+                "successes": int(np.count_nonzero(successes)),
+                "episodes": len(successes),
+                "n_envs": args.n_envs,
+                "max_episode_steps": args.max_episode_steps,
+                "n_action_steps": args.n_action_steps,
+                "seed": args.seed,
+                "trt_mode": getattr(args.trt_mode, "value", str(args.trt_mode)),
+                "trt_engine_path": args.trt_engine_path or None,
+            },
+        )
+        print(f"Saved model metrics to {report_path}")
