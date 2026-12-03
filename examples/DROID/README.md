@@ -115,11 +115,14 @@ Add the optional flag `--trace-actions` to the robot-side command to save one
 `action_trace_*.json` file per rollout in the results directory. The trace
 records when the observation used for a chunk was available, when its targets
 were ready, and when each target was sent. These timestamps use the same
-monotonic client clock and are in nanoseconds.
+monotonic client clock and are in nanoseconds. If the control loop raises an
+exception, the client attempts to save the completed dispatch records before
+reporting the error.
 
 The summary compares dispatch gaps and per-joint target changes (radians)
 at chunk boundaries and within chunks. It counts gripper transitions separately.
-The first command has no preceding command, so it is excluded from the summary.
-The overrun count compares time from the start of each control iteration through
+The first command has no preceding command, so it is excluded from these
+comparisons. The rollout-wide overrun count includes the first command and compares
+time from the start of each completed control iteration through
 the return of `env.step` against the control period. This excludes pacing
 sleep and progress display. Targets are the commands sent to the controller.

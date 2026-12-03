@@ -90,9 +90,15 @@ class ActionTrace:
                 "gripper_transitions": sum(sample[3] for sample in samples),
             }
 
+        total_overruns = sum(row["work_ns"] > self.period_ns for row in self.rows)
         with Path(path).open("w", encoding="utf-8") as stream:
             json.dump(
-                {"control_period_ns": self.period_ns, "summary": summary, "steps": self.rows},
+                {
+                    "control_period_ns": self.period_ns,
+                    "total_overruns_through_dispatch_return": total_overruns,
+                    "summary": summary,
+                    "steps": self.rows,
+                },
                 stream,
             )
             stream.write("\n")

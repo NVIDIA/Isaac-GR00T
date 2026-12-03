@@ -25,6 +25,7 @@ import datetime
 import faulthandler
 import os
 import signal
+import sys
 import time
 from collections import deque
 
@@ -225,6 +226,7 @@ def main(args: Args):
 
         # Prepare to save video of rollout
         timestamp = datetime.datetime.now().strftime("%Y_%m_%d_%H:%M:%S")
+        trace_path = os.path.join(results_dir, f"action_trace_{timestamp}.json")
         video = []
         if args.debug:
             model_wrist_image_writer = imageio.get_writer(
@@ -423,9 +425,20 @@ def main(args: Args):
                 )
             except KeyboardInterrupt:
                 break
+            except Exception:
+                if trace is not None:
+                    try:
+                        trace.write(trace_path)
+                    except OSError as trace_error:
+                        print(
+                            f"Could not save action trace to {trace_path}: {trace_error}",
+                            file=sys.stderr,
+                        )
+                    else:
+                        print(f"Partial action trace saved to {trace_path}", file=sys.stderr)
+                raise
 
         if trace is not None:
-            trace_path = os.path.join(results_dir, f"action_trace_{timestamp}.json")
             trace.write(trace_path)
             print(f"Action trace saved to {trace_path}")
 
