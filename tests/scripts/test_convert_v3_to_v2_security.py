@@ -67,6 +67,7 @@ def converter(monkeypatch):
 def _record(key):
     return {
         "episode_index": 0,
+        "length": 2,
         f"videos/{key}/chunk_index": 0,
         f"videos/{key}/file_index": 0,
         f"videos/{key}/from_timestamp": 0.0,
@@ -167,12 +168,19 @@ def test_normal_video_conversion(converter, tmp_path, monkeypatch):
     key = "observation.images.front"
     converter.convert_videos(root, new_root, [_record(key)], [key], 1000)
     command = run.call_args.args[0]
-    assert command[command.index("-i") + 1] == str(src.resolve())
+    input_index = command.index("-i")
+    assert command[input_index + 1] == str(src.resolve())
+    assert command.index("-ss") > input_index
+    assert command[command.index("-frames:v") + 1] == "2"
+    assert command[command.index("-c:v") + 1] == "libx264"
     assert command[-1] == str(new_root / f"videos/chunk-000/{key}/episode_000000.mp4")
     assert Path(command[-1]).parent.is_dir()
 
 
-@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is not installed")
+@pytest.mark.skipif(
+    shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
+    reason="ffmpeg and ffprobe are required",
+)
 @pytest.mark.parametrize("malicious", [False, True])
 def test_real_ffmpeg_conversion(converter, tmp_path, malicious):
     root = tmp_path / "controlled/repository"
@@ -212,3 +220,22 @@ def test_real_ffmpeg_conversion(converter, tmp_path, malicious):
     converter.convert_videos(root, new_root, [_record("camera")], ["camera"], 1000)
     dst = new_root / "videos/chunk-000/camera/episode_000000.mp4"
     assert dst.stat().st_size > 0
+    probe = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-count_frames",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=nb_read_frames",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+            str(dst),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert int(probe.stdout.strip()) == 2
