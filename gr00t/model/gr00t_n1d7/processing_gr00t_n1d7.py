@@ -189,7 +189,7 @@ class Gr00tN1d7DataCollator:
 
                 vlm_inputs = self.processor(
                     text=text_list,
-                    images=image_inputs,
+                    images=image_inputs or None,
                     return_tensors="pt",
                     padding=True,
                 )
@@ -526,28 +526,39 @@ class Gr00tN1d7Processor(BaseProcessor):
         normalized_states = torch.cat([normalized_states, torch.zeros(padding_shape)], dim=-1)
         transformed_observation["state"] = normalized_states
 
-        # Process images: observation values are (B, T, H, W, C) numpy arrays
-        image_keys = modality_config["video"].modality_keys
-        images_dict = {view: torch.from_numpy(observation[f"video.{view}"]) for view in image_keys}
-        images = torch.stack(
-            [images_dict[view] for view in image_keys], dim=2
-        )  # (B, T, V, H, W, C)
-        assert images.ndim == 6
-        B, T, V, img_H, img_W, img_C = images.shape
+        # Process images when the embodiment defines a video modality. Image-free
+        # configurations are valid for state/action/language-only datasets, so keep
+        # the VLM input text-only instead of indexing a missing ``video`` entry.
+        video_config = modality_config.get("video")
+        image_keys = video_config.modality_keys if video_config is not None else []
+        B = next(iter(state_data.values())).shape[0]
+        if image_keys:
+            images_dict = {
+                view: torch.from_numpy(observation[f"video.{view}"]) for view in image_keys
+            }
+            images = torch.stack(
+                [images_dict[view] for view in image_keys], dim=2
+            )  # (B, T, V, H, W, C)
+            assert images.ndim == 6
+            B, T, V, img_H, img_W, img_C = images.shape
 
-        if self.use_albumentations:
-            images_flat = images.reshape(B * T * V, img_H, img_W, img_C)
-            pil_images = [Image.fromarray(img.numpy()) for img in images_flat]
-            transformed_pil, _ = apply_with_replay(self.eval_image_transform, pil_images)
-            transformed_stacked = torch.stack(transformed_pil)  # (B*T*V, C, H_new, W_new)
-            _, img_C_new, img_H_new, img_W_new = transformed_stacked.shape
-            transformed_images = transformed_stacked.reshape(
-                B, T * V, img_C_new, img_H_new, img_W_new
-            ).numpy()
+            if self.use_albumentations:
+                images_flat = images.reshape(B * T * V, img_H, img_W, img_C)
+                pil_images = [Image.fromarray(img.numpy()) for img in images_flat]
+                transformed_pil, _ = apply_with_replay(self.eval_image_transform, pil_images)
+                transformed_stacked = torch.stack(transformed_pil)  # (B*T*V, C, H_new, W_new)
+                _, img_C_new, img_H_new, img_W_new = transformed_stacked.shape
+                transformed_images = transformed_stacked.reshape(
+                    B, T * V, img_C_new, img_H_new, img_W_new
+                ).numpy()
+            else:
+                # Rearrange (B, T, V, H, W, C) → (B, T*V, C, H, W) for torchvision
+                images_perm = images.permute(0, 1, 2, 5, 3, 4).reshape(
+                    B, T * V, img_C, img_H, img_W
+                )
+                transformed_images = self.eval_image_transform(images_perm).numpy()
         else:
-            # Rearrange (B, T, V, H, W, C) → (B, T*V, C, H, W) for torchvision
-            images_perm = images.permute(0, 1, 2, 5, 3, 4).reshape(B, T * V, img_C, img_H, img_W)
-            transformed_images = self.eval_image_transform(images_perm).numpy()
+            transformed_images = [[] for _ in range(B)]
 
         language_key = modality_config["language"].modality_keys[0]
         language = [
@@ -561,7 +572,9 @@ class Gr00tN1d7Processor(BaseProcessor):
             vc = vlm_inputs["vlm_content"]
             texts.append(vc["text"])
             all_images.extend(vc["images"])
-        tokenized = self.processor(text=texts, images=all_images, return_tensors="pt", padding=True)
+        tokenized = self.processor(
+            text=texts, images=all_images or None, return_tensors="pt", padding=True
+        )
         for k, v in tokenized.items():
             transformed_observation[k] = v
 
@@ -708,7 +721,8 @@ class Gr00tN1d7Processor(BaseProcessor):
             image_transform = self.train_image_transform
         else:
             image_transform = self.eval_image_transform
-        image_keys = self.modality_configs[embodiment_tag.value]["video"].modality_keys
+        video_config = self.modality_configs[embodiment_tag.value].get("video")
+        image_keys = video_config.modality_keys if video_config is not None else []
 
         if self.formalize_language:
             language = content.text.lower()
@@ -744,6 +758,9 @@ class Gr00tN1d7Processor(BaseProcessor):
         image_transform: transforms.Compose | A.Compose,
         language: str,
     ):
+        if not image_keys:
+            return self._apply_vlm_processing([], language)
+
         temporal_stacked_images = {}
 
         if self.use_albumentations:
