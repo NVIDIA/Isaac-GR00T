@@ -290,6 +290,34 @@ class TestProcessorCall:
         assert torch.all(action_mask[:, action_horizon:, :] == 0)
         assert torch.all(action_mask[:, :, action_dim:] == 0)
 
+    def test_state_action_language_only_config(self, processor, proc_config):
+        """Processor paths should accept embodiments without a video modality."""
+        modality_config = processor.modality_configs[EMBODIMENT]
+        video_config = modality_config.pop("video")
+        try:
+            step_data = _make_step_data(proc_config)
+            step_data.images = {}
+            result = processor([{"type": MessageType.EPISODE_STEP.value, "content": step_data}])
+            assert "state" in result
+            assert "action" in result
+            assert "vlm_content" in result
+
+            with open(FIXTURE_DIR / "statistics.json") as f:
+                statistics = json.load(f)
+            observation = {
+                f"state.{key}": np.zeros(
+                    (1, len(statistics[EMBODIMENT]["state"][key]["min"])), dtype=np.float32
+                )
+                for key in modality_config["state"].modality_keys
+            }
+            observation[modality_config["language"].modality_keys[0]] = ["pick up the apple"]
+
+            processed = processor.process_observation(observation, EmbodimentTag(EMBODIMENT))
+            assert processed["state"].shape[0] == 1
+            assert "embodiment_id" in processed
+        finally:
+            modality_config["video"] = video_config
+
 
 class TestProcessorVLMInputs:
     """Test VLM input generation."""
