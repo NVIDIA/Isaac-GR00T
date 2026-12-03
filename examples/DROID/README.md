@@ -108,3 +108,18 @@ pip install tyro pydantic numpy==1.26.4
 ```bash
 python examples/DROID/main_gr00t.py --external-camera="left" # or "right"
 ```
+
+### Inspecting action-chunk handoffs
+
+Add the optional flag `--trace-actions` to the robot-side command to save one
+`action_trace_*.json` file per rollout in the results directory. The trace
+records when the observation used for a chunk was available, when its targets
+were ready, and when each target was sent. These timestamps use the same
+monotonic client clock and are in nanoseconds.
+
+The summary compares dispatch gaps and per-joint target changes (radians)
+at chunk boundaries and within chunks. It counts gripper transitions separately.
+The first command has no preceding command, so it is excluded from the summary.
+The overrun count compares time from the start of each control iteration through
+the return of `env.step` against the control period. This excludes pacing
+sleep and progress display. Targets are the commands sent to the controller.
