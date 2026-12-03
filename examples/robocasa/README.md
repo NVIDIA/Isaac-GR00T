@@ -11,6 +11,8 @@ To run it on N1.7, finetune from the base model (`nvidia/GR00T-N1.7-3B`) using t
 - GR00T 1.6: [nvidia/GR00T-N1.6-3B](https://huggingface.co/nvidia/GR00T-N1.6-3B)
 - GR00T 1.7: finetuned checkpoint
 
+> **Benchmark provenance:** The values below are historical results. The repository does not record the per-column episode count, `n_envs`, seed or initial-state policy, number of runs, or aggregation method. The two columns therefore cannot be reproduced from the `--n-episodes 10 --n-envs 5` command shown in the evaluation example. The reported precision is also inconsistent with one 10-episode run. GR00T 1.7 is mostly reported in 5% increments, while GR00T 1.6 includes half-percent and finer-grained values. Treat the command below as an example for evaluating one task, not as the provenance of this table. The exact GR00T 1.7 checkpoint and its fine-tuning protocol are not recorded here.
+
 | Task | GR00T 1.6 | GR00T 1.7 |
 | ---- | --------- | --------- |
 | `robocasa_panda_omron/CoffeeSetupMug_PandaOmron_Env` | 31.0% | 30.0% |
