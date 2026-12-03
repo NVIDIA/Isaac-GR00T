@@ -278,6 +278,12 @@ def _macro_step_env_steps(env_infos: dict, env_idx: int) -> int:
     return 0
 
 
+def _episode_quotas(n_episodes: int, n_envs: int) -> list[int]:
+    """Distribute the requested episode count across environments."""
+    episodes_per_env, remainder = divmod(n_episodes, n_envs)
+    return [episodes_per_env + int(env_idx < remainder) for env_idx in range(n_envs)]
+
+
 def _collect_rollout_episodes(
     env,
     policy: BasePolicy,
@@ -289,12 +295,15 @@ def _collect_rollout_episodes(
 
     Owns the progress bar and the initial / inter-episode env resets; the
     caller owns env teardown so ``env.close()`` still runs if this raises.
+    Each environment contributes a fixed quota so faster environments cannot
+    determine which episodes are included in the evaluation.
     """
+    episode_quotas = _episode_quotas(n_episodes, n_envs)
     episode_lengths: list[int] = []
     episode_rewards: list[float] = []
     current_rewards = [0.0] * n_envs
     current_lengths = [0] * n_envs
-    completed_episodes = 0
+    completed_episodes = [0] * n_envs
     current_successes = [False] * n_envs
     episode_successes = []
     episode_infos = defaultdict(list)
@@ -311,12 +320,20 @@ def _collect_rollout_episodes(
 
     pbar = tqdm(total=n_episodes, desc="Episodes")
     try:
-        while completed_episodes < n_episodes:
+        while not all(
+            completed_episodes[env_idx] >= episode_quotas[env_idx]
+            for env_idx in range(n_envs)
+        ):
             actions, _ = policy.get_action(observations)
             next_obs, rewards, terminations, truncations, env_infos = env.step(actions)
             # NOTE (FY): Currently we don't properly handle policy reset. For now, our policy are stateless,
             # but in the future if we need policy to be stateful, we need to detect env reset and call policy.reset()
             for env_idx in range(n_envs):
+                # A completed environment still steps while slower environments
+                # finish, but episodes beyond its quota must not enter the sample.
+                if completed_episodes[env_idx] >= episode_quotas[env_idx]:
+                    continue
+
                 if "success" in env_infos:
                     env_success = env_infos["success"][env_idx]
                     if isinstance(env_success, list):
@@ -372,14 +389,15 @@ def _collect_rollout_episodes(
                     episode_successes.append(current_successes[env_idx])
                     # Reset trackers for this environment.
                     current_successes[env_idx] = False
-                    # only update completed_episodes if valid
+                    # Only valid episodes count toward the environment's quota.
                     if "valid" in episode_infos:
-                        if episode_infos["valid"][-1]:
-                            completed_episodes += 1
-                            pbar.update(1)
+                        episode_is_valid = episode_infos["valid"][-1]
                     else:
-                        # envs don't return valid
-                        completed_episodes += 1
+                        # Environments without a validity signal treat every
+                        # completed episode as valid.
+                        episode_is_valid = True
+                    if episode_is_valid:
+                        completed_episodes[env_idx] += 1
                         pbar.update(1)
                     # Reset with `0.0` to match the `[0.0] * n_envs` init and the
                     # `float(...)` cast above; otherwise the per-env entry's

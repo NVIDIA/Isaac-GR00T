@@ -23,7 +23,11 @@ collapsing ``episode_length`` to 0 and tripping the zero-length-episode
 invariant. These tests pin the version-agnostic accounting helper.
 """
 
-from gr00t.eval.rollout_policy import _macro_step_env_steps
+from gr00t.eval.rollout_policy import (
+    _collect_rollout_episodes,
+    _episode_quotas,
+    _macro_step_env_steps,
+)
 import numpy as np
 import pytest
 
@@ -80,3 +84,57 @@ def test_per_env_indexing_multi_env(env_idx):
     }
     expected = {0: 4, 1: 7}
     assert _macro_step_env_steps(env_infos, env_idx) == expected[env_idx]
+
+
+def test_episode_quotas_distribute_remainder():
+    assert _episode_quotas(50, 8) == [7, 7, 6, 6, 6, 6, 6, 6]
+
+
+class _FakePolicy:
+    def reset(self):
+        pass
+
+    def get_action(self, observations):
+        return None, None
+
+
+class _FakeVectorEnv:
+    def __init__(self, episode_lengths, successes):
+        self.episode_lengths = episode_lengths
+        self.successes = successes
+        self.steps = [0] * len(episode_lengths)
+
+    def reset(self, seed=None):
+        self.steps = [0] * len(self.episode_lengths)
+        return None, {}
+
+    def step(self, actions):
+        self.steps = [step + 1 for step in self.steps]
+        terminations = np.array(
+            [step == length for step, length in zip(self.steps, self.episode_lengths)]
+        )
+        for env_idx, terminated in enumerate(terminations):
+            if terminated:
+                self.steps[env_idx] = 0
+        return (
+            None,
+            np.ones(len(self.episode_lengths)),
+            terminations,
+            np.zeros(len(self.episode_lengths), dtype=bool),
+            {
+                "success": self.successes,
+                "n_env_steps": np.ones(len(self.episode_lengths), dtype=int),
+            },
+        )
+
+
+def test_rollout_collects_fixed_quota_per_environment():
+    env = _FakeVectorEnv(episode_lengths=[1, 3], successes=[True, False])
+    successes, lengths, rewards, infos = _collect_rollout_episodes(
+        env, _FakePolicy(), n_episodes=4, n_envs=2, seed=None
+    )
+
+    assert successes == [True, True, False, False]
+    assert lengths == [1, 1, 3, 3]
+    assert rewards == [1.0, 1.0, 3.0, 3.0]
+    assert infos == {}
