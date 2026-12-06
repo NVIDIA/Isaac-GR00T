@@ -97,7 +97,7 @@ def mock_calculate(monkeypatch):
     """
     calls: list[list[str]] = []
 
-    def fake(parquet_paths, features=None):
+    def fake(parquet_paths, features=None, **kwargs):
         calls.append(list(features) if features is not None else [])
         return {f: _stub_stat_dict() for f in (features or [])}
 

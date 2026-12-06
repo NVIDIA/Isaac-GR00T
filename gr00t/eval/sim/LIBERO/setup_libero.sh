@@ -28,6 +28,7 @@ replacements = {
     "transformers": "transformers==4.57.3",
     "opencv-python": "opencv-python==4.10.0.84",
     "matplotlib": "matplotlib==3.9.4",
+    "pandas": "pandas==2.2.3",
     "wandb": "wandb==0.18.7",  # py3.12: 0.13.1 -> pathtools -> removed `imp`
 }
 
@@ -46,7 +47,7 @@ PY
 uv pip install --requirements $PATCHED_REQUIREMENTS
 uv pip install -e $LIBERO_REPO --config-settings editable_mode=compat
 # py3.12 pins: stop the resolver backtracking numba/llvmlite to the 3.10-only build
-uv pip install torch==2.9.0 torchvision==0.24.0 pydantic av tianshou==0.5.1 numba==0.65.1 llvmlite==0.47.0 tyro pandas dm_tree einops==0.8.1 albumentations==1.4.18 zmq
+uv pip install torch==2.9.0 torchvision==0.24.0 pydantic av tianshou==0.5.1 numba==0.65.1 llvmlite==0.47.0 tyro pandas==2.2.3 dm_tree einops==0.8.1 albumentations==1.4.18 zmq
 uv pip install transformers==4.57.3 msgpack==1.1.0 msgpack-numpy==0.4.8 gymnasium==0.29.1
 # Pin mujoco: robosuite 1.4.0 (pulled by LIBERO's requirements) calls
 # mj_fullM(model, dst, M), whose signature changed in mujoco 3.10.0 (2026-06-22)

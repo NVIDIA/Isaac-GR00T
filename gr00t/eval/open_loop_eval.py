@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import logging
 from pathlib import Path
+import random
 import re
 from typing import Any
 import warnings
@@ -277,8 +278,28 @@ class ArgsConfig:
     metrics_output_dir: str | None = None
     """Directory for model_metrics.json. Defaults to the local model directory."""
 
+    seed: int | None = None
+    """Optional seed for Python, NumPy, and PyTorch random number generators."""
+
+
+def _seed_evaluation(seed: int) -> None:
+    import torch
+
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+
 
 def main(args: ArgsConfig):
+    if args.seed is not None:
+        _seed_evaluation(args.seed)
+        logging.info("Using evaluation seed %d", args.seed)
+        if args.model_path is None:
+            logging.warning(
+                "The evaluation seed does not seed a remote policy server; "
+                "seed the server process separately."
+            )
+
     args.embodiment_tag = EmbodimentTag.resolve(args.embodiment_tag)
     # Set up logging
     logging.basicConfig(level=logging.INFO)
@@ -394,6 +415,7 @@ def main(args: ArgsConfig):
                     "steps_requested": args.steps,
                     "execution_horizon": args.execution_horizon,
                     "denoising_steps": args.denoising_steps,
+                    "seed": args.seed,
                     "average_unnormalized_action_mse": avg_mse,
                     "average_unnormalized_action_mae": avg_mae,
                     "per_trajectory": trajectory_metrics,

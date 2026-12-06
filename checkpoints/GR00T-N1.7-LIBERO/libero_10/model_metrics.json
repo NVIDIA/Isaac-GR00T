@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "model": {},
+  "inference_benchmarks": [],
+  "open_loop_evaluations": [],
+  "rollout_evaluations": [
+    {
+      "timestamp_utc": "2026-11-29T17:20:53.290253+00:00",
+      "model_path": null,
+      "environment": "libero_sim/LIVING_ROOM_SCENE5_put_the_white_mug_on_the_left_plate_and_put_the_yellow_and_white_mug_on_the_right_plate",
+      "success_rate": 0.9,
+      "successes": 18,
+      "episodes": 20,
+      "n_envs": 1,
+      "max_episode_steps": 720,
+      "n_action_steps": 8,
+      "seed": 10,
+      "trt_mode": "n17_full_pipeline",
+      "trt_engine_path": null
+    }
+  ]
+}

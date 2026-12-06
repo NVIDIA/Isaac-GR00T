@@ -154,8 +154,8 @@ class TestCheckStatsValidity:
     """Test the stats file validity checker."""
 
     @requires_libero_demo
-    def test_valid_existing_stats(self):
-        assert check_stats_validity(_libero_demo_dataset(), ["observation.state", "action"])
+    def test_pre_streaming_stats_are_invalidated(self):
+        assert not check_stats_validity(_libero_demo_dataset(), ["observation.state", "action"])
 
     @requires_libero_demo
     def test_missing_feature_returns_false(self):
