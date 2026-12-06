@@ -1,8 +1,101 @@
 {
   "schema_version": 1,
-  "model": {},
-  "inference_benchmarks": [],
-  "open_loop_evaluations": [],
+  "model": {
+    "parameter_counts": {
+      "total": 3144016000,
+      "trainable": 1620515968,
+      "action_head": 1620515968,
+      "dit": 1091722240
+    },
+    "dit_config": {
+      "attention_head_dim": 48,
+      "dropout": 0.2,
+      "final_dropout": true,
+      "interleave_self_attention": true,
+      "norm_type": "ada_norm",
+      "num_attention_heads": 32,
+      "num_layers": 32,
+      "output_dim": 1024,
+      "positional_embeddings": null
+    }
+  },
+  "inference_benchmarks": [
+    {
+      "timestamp_utc": "2026-12-06T19:50:44.304984+00:00",
+      "model_path": "/home/charclan/CAP6411/Isaac-GR00T/checkpoints/GR00T-N1.7-LIBERO/libero_10",
+      "dataset_path": "demo_data/libero_demo",
+      "device": "GeForce",
+      "host": "charclan",
+      "batch_size": 1,
+      "denoising_steps": 4,
+      "num_iterations": 20,
+      "warmup_iterations": 10,
+      "flat_e2e": true,
+      "backends": {
+        "PyTorch Eager": {
+          "latency": {
+            "e2e": {
+              "median_ms": 119.64835449907696,
+              "p95_ms": 161.8103308030186,
+              "mean_ms": 123.51214960017387
+            }
+          },
+          "gpu_memory": {
+            "measurement": "PyTorch CUDA allocator; includes model weights",
+            "baseline_allocated_bytes": 6307177984,
+            "peak_allocated_bytes": 6390516736,
+            "peak_incremental_allocated_bytes": 83338752,
+            "baseline_reserved_bytes": 6392119296,
+            "peak_reserved_bytes": 6490685440,
+            "peak_incremental_reserved_bytes": 98566144
+          }
+        }
+      }
+    }
+  ],
+  "open_loop_evaluations": [
+    {
+      "timestamp_utc": "2026-12-06T19:49:36.199074+00:00",
+      "model_path": "checkpoints/GR00T-N1.7-LIBERO/libero_10",
+      "dataset_path": "demo_data/libero_demo",
+      "embodiment_tag": "libero_sim",
+      "checkpoint_step": null,
+      "trajectory_count": 5,
+      "steps_requested": 200,
+      "execution_horizon": 16,
+      "denoising_steps": 4,
+      "seed": 10,
+      "average_unnormalized_action_mse": 0.0018258638447150588,
+      "average_unnormalized_action_mae": 0.014225753955543041,
+      "per_trajectory": [
+        {
+          "trajectory_id": 0,
+          "unnormalized_action_mse": 0.0021582453045994043,
+          "unnormalized_action_mae": 0.01470114290714264
+        },
+        {
+          "trajectory_id": 1,
+          "unnormalized_action_mse": 0.0019061198690906167,
+          "unnormalized_action_mae": 0.012967037037014961
+        },
+        {
+          "trajectory_id": 2,
+          "unnormalized_action_mse": 0.0005458008381538093,
+          "unnormalized_action_mae": 0.012140042148530483
+        },
+        {
+          "trajectory_id": 3,
+          "unnormalized_action_mse": 0.0021418104879558086,
+          "unnormalized_action_mae": 0.016562724485993385
+        },
+        {
+          "trajectory_id": 4,
+          "unnormalized_action_mse": 0.002377343364059925,
+          "unnormalized_action_mae": 0.01475782971829176
+        }
+      ]
+    }
+  ],
   "rollout_evaluations": [
     {
       "timestamp_utc": "2026-11-29T17:20:53.290253+00:00",
