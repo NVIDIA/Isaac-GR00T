@@ -91,6 +91,8 @@ if old_default not in text:
 text = text.replace(old_default, f'os.getenv("FLASH_ATTN_CUDA_ARCHS", "{";".join(archs)}")', 1)
 
 for arch in archs:
+    if arch in {"80", "90", "100", "120"}:
+        continue
     if arch == "87":
         anchor = '''    if "80" in cuda_archs():
         cc_flag.append("-gencode")

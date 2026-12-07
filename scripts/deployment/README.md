@@ -327,9 +327,14 @@ Then run the platform's TRT pipeline command inside the container (shown per pla
 Thor uses JetPack 7.2 / Jetson Linux 39.2, CUDA 13.2, Python 3.12, and
 PyTorch 2.13.0 from the PyTorch cu132 index. Older JetPack releases are no
 longer supported. Thor and Orin share one CUDA 13.2 / PyTorch 2.13.0
-`flash-attn` wheel containing both `sm_87` and `sm_110` kernels. The installer
-builds it when a local or cached wheel is unavailable.
+`flash-attn` wheel containing `sm_87`, `sm_110`, and `sm_120` kernels; `sm_120`
+covers the Blackwell dGPU in IGX Thor systems. The installer builds it when a
+local or cached wheel is unavailable.
 There are two ways to run on Thor: Docker (recommended) or bare metal.
+
+On IGX Thor, both the Thor iGPU and the dGPU are visible, and CUDA orders the
+faster dGPU first. Select one GPU explicitly, for example
+`CUDA_VISIBLE_DEVICES=<GPU UUID from nvidia-smi -L>`, before running the pipeline.
 
 <details>
 <summary><strong>Docker (Recommended)</strong></summary>
@@ -421,7 +426,7 @@ Spark-specific `flash-attn` build is restored and revalidated.
 
 ### Jetson Orin Setup
 
-Orin uses JetPack 7.2 / Jetson Linux 39.2, CUDA 13.2, Python 3.12, and PyTorch 2.13.0 from the PyTorch cu132 index. JetPack 6.x / Jetson Linux R36 is no longer supported. Orin and Thor share one CUDA 13.2 / PyTorch 2.13.0 `flash-attn` wheel containing both `sm_87` and `sm_110` kernels; the installer builds it when a local or cached wheel is unavailable.
+Orin uses JetPack 7.2 / Jetson Linux 39.2, CUDA 13.2, Python 3.12, and PyTorch 2.13.0 from the PyTorch cu132 index. JetPack 6.x / Jetson Linux R36 is no longer supported. Orin and Thor share one CUDA 13.2 / PyTorch 2.13.0 `flash-attn` wheel containing `sm_87`, `sm_110`, and `sm_120` kernels; the installer builds it when a local or cached wheel is unavailable.
 There are two ways to run on Orin: Docker (recommended) or bare metal.
 
 <details>
