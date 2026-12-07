@@ -119,9 +119,10 @@ export C_INCLUDE_PATH="${CUDA_HOME}/include:${C_INCLUDE_PATH:-}"
 export CPLUS_INCLUDE_PATH="${CUDA_HOME}/include:${CPLUS_INCLUDE_PATH:-}"
 
 # Build a CUDA 13.2 wheel locally because upstream does not publish a cu132
-# aarch64 wheel containing the Orin and Thor GPU targets.
+# aarch64 wheel containing the Orin and Thor GPU targets. sm_120 covers the
+# Blackwell dGPU in IGX Thor systems, which runs this same JetPack image.
 source "$SCRIPT_DIR/../build_flash_attn.sh"
-build_flash_attn "$SCRIPT_DIR/wheels" jetpack-cu132-torch2.13 "87;110" "8.7;11.0"
+build_flash_attn "$SCRIPT_DIR/wheels" jetpack-cu132-torch2.13-sm87-110-120 "87;110;120" "8.7;11.0;12.0"
 
 echo "Installing gr00t in editable mode from the repo root (--no-deps)..."
 uv pip install --python "$VENV_PYTHON" --no-deps -e "$REPO_ROOT"
