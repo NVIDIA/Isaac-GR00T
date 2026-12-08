@@ -6,6 +6,26 @@ This guide shows how to convert your robot data to work with our flavor of the [
 
 > The TLDR: Add a `meta/modality.json` file to your LeRobot v2 dataset and follow the schema below.
 
+## Optional Dataset Quality Preflight
+
+Before starting a training run, consider auditing your recordings for frozen camera frames, dropped samples, and timing issues. This CPU-only check is independent of the format requirements below and does not modify the dataset.
+
+[Kalanos](https://github.com/KalanosAI/kalanos) can inspect local LeRobot datasets and write a report for review. Run it in a separate virtual environment:
+
+```bash
+python -m venv .venv-kalanos
+
+# Windows PowerShell
+.venv-kalanos\Scripts\python -m pip install "kalanos[video]==0.10.3"
+.venv-kalanos\Scripts\kalanos.exe grade path/to/dataset --profile vision-imitation-v1 --tier full --report groot-data-quality.json --no-color
+
+# Linux/macOS
+.venv-kalanos/bin/python -m pip install "kalanos[video]==0.10.3"
+.venv-kalanos/bin/kalanos grade path/to/dataset --profile vision-imitation-v1 --tier full --report groot-data-quality.json --no-color
+```
+
+Use the report to inspect flagged episodes before committing them to a training run. The result describes the checks and evidence available for the selected scope. It does not establish task success, dataset representativeness, or training performance.
+
 ## LeRobot v2 Requirements
 
 If you already have a dataset in the LeRobot v2 format, you can skip this section.
