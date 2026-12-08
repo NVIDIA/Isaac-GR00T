@@ -505,7 +505,7 @@ class Gr00tN1d7ActionHead(nn.Module):
             timesteps_tensor = torch.full(
                 size=(batch_size,), fill_value=t_discretized, device=device
             )
-            with _nvtx_range("gr00t.action_head.action_encoder"):
+            with _nvtx_range(f"gr00t.action_head.denoising_step.{t}.action_encoder"):
                 action_features = self.action_encoder(actions, timesteps_tensor, embodiment_id)
             # Add position embedding.
             if self.config.add_pos_embed:
@@ -521,7 +521,7 @@ class Gr00tN1d7ActionHead(nn.Module):
             sa_embs = torch.cat((state_features, action_features), dim=1)
 
             # Run model forward.
-            with _nvtx_range("gr00t.action_head.dit"):
+            with _nvtx_range(f"gr00t.action_head.denoising_step.{t}.dit"):
                 if self.config.use_alternate_vl_dit:
                     model_output = self.model(
                         hidden_states=sa_embs,
@@ -543,7 +543,7 @@ class Gr00tN1d7ActionHead(nn.Module):
                         ),
                         hidden_attention_mask=hidden_attention_mask,
                     )
-            with _nvtx_range("gr00t.action_head.action_decoder"):
+            with _nvtx_range(f"gr00t.action_head.denoising_step.{t}.action_decoder"):
                 pred = self.action_decoder(model_output, embodiment_id)
 
             pred_velocity = pred[:, -self.action_horizon :]

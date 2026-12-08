@@ -312,6 +312,8 @@ def benchmark_components(policy, observation, num_iterations=20, warmup=3):
 
         # Optional one-iteration operator profile. Keep it disabled by default
         # because profiler instrumentation perturbs latency measurements.
+        # Backbone timing
+        torch.cuda.synchronize()
         if profile_enabled and i == 0:
             backbone_profiler = torch.profiler.profile(
                 activities=[
@@ -322,9 +324,6 @@ def benchmark_components(policy, observation, num_iterations=20, warmup=3):
                 with_stack=False,
             )
             backbone_profiler.start()
-
-        # Backbone timing
-        torch.cuda.synchronize()
         start = time.perf_counter()
         with torch.inference_mode():
             backbone_inputs, action_inputs = policy.model.prepare_input(collated_inputs)
@@ -338,12 +337,14 @@ def benchmark_components(policy, observation, num_iterations=20, warmup=3):
             backbone_profiler.stop()
             print(
                 "\nOptional backbone operator profile (one iteration, sorted by self CUDA time):\n"
-                + backbone_profiler.key_averages().table(
+                + backbone_profiler.key_averages(group_by_input_shape=True).table(
                     sort_by="self_cuda_time_total", row_limit=30
                 )
             )
             backbone_profiler = None
 
+        # Action head timing
+        torch.cuda.synchronize()
         if profile_enabled and i == 0:
             action_profiler = torch.profiler.profile(
                 activities=[
@@ -354,9 +355,6 @@ def benchmark_components(policy, observation, num_iterations=20, warmup=3):
                 with_stack=False,
             )
             action_profiler.start()
-
-        # Action head timing
-        torch.cuda.synchronize()
         start = time.perf_counter()
         with torch.inference_mode():
             _ = policy.model.action_head.get_action(backbone_outputs, action_inputs)
@@ -369,7 +367,7 @@ def benchmark_components(policy, observation, num_iterations=20, warmup=3):
             action_profiler.stop()
             print(
                 "\nOptional action-head operator profile (one iteration, sorted by self CUDA time):\n"
-                + action_profiler.key_averages().table(
+                + action_profiler.key_averages(group_by_input_shape=True).table(
                     sort_by="self_cuda_time_total", row_limit=30
                 )
             )
