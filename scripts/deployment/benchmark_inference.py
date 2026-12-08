@@ -302,10 +302,26 @@ def benchmark_components(policy, observation, num_iterations=20, warmup=3):
     # Benchmark backbone and action head (GPU-bound)
     backbone_times = []
     action_head_times = []
+    profile_enabled = os.getenv("GR00T_TORCH_PROFILE", "0") == "1"
+    backbone_profiler = None
+    action_profiler = None
 
     for i in range(num_iterations):
         obs = observations[i % num_obs]
         collated_inputs = prepare_model_inputs(policy, obs)
+
+        # Optional one-iteration operator profile. Keep it disabled by default
+        # because profiler instrumentation perturbs latency measurements.
+        if profile_enabled and i == 0:
+            backbone_profiler = torch.profiler.profile(
+                activities=[
+                    torch.profiler.ProfilerActivity.CPU,
+                    torch.profiler.ProfilerActivity.CUDA,
+                ],
+                record_shapes=True,
+                with_stack=False,
+            )
+            backbone_profiler.start()
 
         # Backbone timing
         torch.cuda.synchronize()
@@ -317,6 +333,28 @@ def benchmark_components(policy, observation, num_iterations=20, warmup=3):
         end = time.perf_counter()
         backbone_times.append(end - start)
 
+        if backbone_profiler is not None:
+            torch.cuda.synchronize()
+            backbone_profiler.stop()
+            print(
+                "\nOptional backbone operator profile (one iteration, sorted by self CUDA time):\n"
+                + backbone_profiler.key_averages().table(
+                    sort_by="self_cuda_time_total", row_limit=30
+                )
+            )
+            backbone_profiler = None
+
+        if profile_enabled and i == 0:
+            action_profiler = torch.profiler.profile(
+                activities=[
+                    torch.profiler.ProfilerActivity.CPU,
+                    torch.profiler.ProfilerActivity.CUDA,
+                ],
+                record_shapes=True,
+                with_stack=False,
+            )
+            action_profiler.start()
+
         # Action head timing
         torch.cuda.synchronize()
         start = time.perf_counter()
@@ -325,6 +363,17 @@ def benchmark_components(policy, observation, num_iterations=20, warmup=3):
         torch.cuda.synchronize()
         end = time.perf_counter()
         action_head_times.append(end - start)
+
+        if action_profiler is not None:
+            torch.cuda.synchronize()
+            action_profiler.stop()
+            print(
+                "\nOptional action-head operator profile (one iteration, sorted by self CUDA time):\n"
+                + action_profiler.key_averages().table(
+                    sort_by="self_cuda_time_total", row_limit=30
+                )
+            )
+            action_profiler = None
 
     return {
         "backbone": np.array(backbone_times) * 1000,
