@@ -24,7 +24,7 @@ from gr00t.data.embodiment_tags import EmbodimentTag
 from gr00t.data.types import ModalityConfig
 from gr00t.policy.gr00t_policy import Gr00tPolicy
 from gr00t.policy.replay_policy import ReplayPolicy
-from gr00t.policy.server_client import PolicyServer
+from gr00t.policy.server_client import PolicyServer, checkpoint_identity
 import tyro
 
 
@@ -76,6 +76,8 @@ class ServerConfig:
 
     # Server configs
     host: str = "0.0.0.0"
+    api_token: str | None = None
+    """Require this token on every request (also read from GR00T_API_TOKEN)."""
     """Host address for the server"""
 
     port: int = DEFAULT_MODEL_SERVER_PORT
@@ -86,6 +88,12 @@ class ServerConfig:
 
     use_sim_policy_wrapper: bool = False
     """Whether to use the sim policy wrapper"""
+
+
+def _model_identity(config: ServerConfig) -> str | None:
+    if config.model_path is None or not os.path.isdir(config.model_path):
+        return None
+    return checkpoint_identity(config.model_path, str(config.embodiment_tag))
 
 
 def main(config: ServerConfig):
@@ -164,10 +172,18 @@ def main(config: ServerConfig):
 
         policy = Gr00tSimPolicyWrapper(policy)
 
+    api_token = config.api_token or os.environ.get("GR00T_API_TOKEN")
+    if api_token is None and config.host not in ("127.0.0.1", "localhost", "::1"):
+        print(
+            f"WARNING: serving on {config.host} without an API token: anyone who can reach "
+            "this port can request actions or stop the server (kill). Pass --api-token."
+        )
     with PolicyServer(
         policy=policy,
         host=config.host,
         port=config.port,
+        api_token=api_token,
+        model_identity=_model_identity(config),
     ) as server:
         try:
             server.run()
