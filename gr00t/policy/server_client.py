@@ -160,6 +160,25 @@ class EndpointHandler:
     requires_input: bool = True
 
 
+def checkpoint_identity(model_path: str, embodiment_tag: str = "") -> str:
+    """SHA-256 over every file in a checkpoint directory (relative path and
+    contents, in sorted order) and the embodiment tag: identifies the model a
+    server loaded, for ``get_model_identity``."""
+    import hashlib
+    import os
+
+    digest = hashlib.sha256(embodiment_tag.encode())
+    for root, dirs, files in os.walk(model_path):
+        dirs.sort()
+        for name in sorted(files):
+            path = os.path.join(root, name)
+            digest.update(os.path.relpath(path, model_path).encode())
+            with open(path, "rb") as fh:
+                for block in iter(lambda: fh.read(1 << 20), b""):
+                    digest.update(block)
+    return "sha256:" + digest.hexdigest()
+
+
 class PolicyServer:
     """
     An inference server that spin up a ZeroMQ socket and listen for incoming requests.
@@ -176,6 +195,7 @@ class PolicyServer:
         host: str = "*",
         port: int = 5555,
         api_token: str = None,
+        model_identity: str | None = None,
     ):
         self.policy = policy
         self.host = host
@@ -190,6 +210,11 @@ class PolicyServer:
 
         # Register the ping endpoint by default
         self.register_endpoint("ping", self._handle_ping, requires_input=False)
+        if model_identity is not None:
+            # Lets a client check, before each action chunk, which model is serving.
+            self.register_endpoint(
+                "get_model_identity", lambda: model_identity, requires_input=False
+            )
         self.register_endpoint("kill", self._kill_server, requires_input=False)
         self.register_endpoint("get_action", self.policy.get_action)
         self.register_endpoint("reset", self.policy.reset)

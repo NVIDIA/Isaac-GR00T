@@ -566,3 +566,52 @@ def test_client_recovers_when_server_starts_after_timeout():
     finally:
         retired_socket.close(linger=0)
         client.close()
+
+
+def _serve(model_identity=None):
+    """A running server (context-managed) and a connected client."""
+    port = _find_free_port()
+    server = PolicyServer(MockPolicy(), host="127.0.0.1", port=port, model_identity=model_identity)
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    time.sleep(0.3)  # give ZMQ socket time to bind
+    return server, thread, PolicyClient(host="127.0.0.1", port=port, timeout_ms=5000)
+
+
+@pytest.mark.timeout(30)
+class TestModelIdentity:
+    """Clients can ask which model a server is serving."""
+
+    def test_endpoint_when_given(self):
+        server, thread, client = _serve(model_identity="sha256:abc")
+        with server, client:
+            try:
+                assert client.call_endpoint("get_model_identity", requires_input=False) == (
+                    "sha256:abc"
+                )
+            finally:
+                client.kill_server()
+                thread.join(timeout=2)
+
+    def test_no_endpoint_by_default(self):
+        server, thread, client = _serve()
+        with server, client:
+            try:
+                with pytest.raises(RuntimeError, match="Unknown endpoint"):
+                    client.call_endpoint("get_model_identity", requires_input=False)
+            finally:
+                client.kill_server()
+                thread.join(timeout=2)
+
+    def test_checkpoint_identity(self, tmp_path):
+        from gr00t.policy.server_client import checkpoint_identity
+
+        (tmp_path / "sub").mkdir()
+        (tmp_path / "model.safetensors").write_bytes(b"weights")
+        (tmp_path / "sub" / "config.json").write_bytes(b"{}")
+        first = checkpoint_identity(str(tmp_path), "new_embodiment")
+        assert first.startswith("sha256:") and len(first) == len("sha256:") + 64
+        assert checkpoint_identity(str(tmp_path), "new_embodiment") == first
+        assert checkpoint_identity(str(tmp_path), "other_embodiment") != first
+        (tmp_path / "model.safetensors").write_bytes(b"retrained")
+        assert checkpoint_identity(str(tmp_path), "new_embodiment") != first
