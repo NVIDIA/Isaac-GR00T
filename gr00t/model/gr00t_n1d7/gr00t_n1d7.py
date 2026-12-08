@@ -15,7 +15,7 @@
 
 import logging
 import os
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from typing import Any, Tuple
 
 import torch
@@ -39,12 +39,19 @@ logger = logging.getLogger(__name__)
 
 @contextmanager
 def _nvtx_range(name: str):
-    """Emit optional CUDA profiler ranges without changing the default path."""
+    """Emit optional profiler ranges without changing the default path."""
     enabled = os.getenv("GR00T_NVTX_RANGES", "0") == "1" and torch.cuda.is_available()
+    torch_profile_enabled = (
+        os.getenv("GR00T_TORCH_PROFILE", "0") == "1" and torch.cuda.is_available()
+    )
+    profile_scope = (
+        torch.profiler.record_function(name) if torch_profile_enabled else nullcontext()
+    )
     if enabled:
         torch.cuda.nvtx.range_push(name)
     try:
-        yield
+        with profile_scope:
+            yield
     finally:
         if enabled:
             torch.cuda.nvtx.range_pop()
