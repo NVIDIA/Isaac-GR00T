@@ -154,21 +154,14 @@ class TestCheckStatsValidity:
     """Test the stats file validity checker."""
 
     @requires_libero_demo
-    def test_valid_existing_stats(self):
-        assert check_stats_validity(_libero_demo_dataset(), ["observation.state", "action"])
-
-    @requires_libero_demo
-    def test_missing_feature_returns_false(self):
-        assert not check_stats_validity(_libero_demo_dataset(), ["nonexistent_feature_xyz"])
+    def test_checks_features_against_generated_stats(self, tmp_dataset):
+        generate_stats(tmp_dataset)
+        assert check_stats_validity(tmp_dataset, ["observation.state", "action"])
+        assert not check_stats_validity(tmp_dataset, ["nonexistent_feature_xyz"])
+        assert not check_stats_validity(tmp_dataset, ["observation.state", "no_such_key"])
 
     def test_missing_file_returns_false(self, tmp_path):
         assert not check_stats_validity(tmp_path, ["anything"])
-
-    @requires_libero_demo
-    def test_partial_features_returns_false(self):
-        assert not check_stats_validity(
-            _libero_demo_dataset(), ["observation.state", "no_such_key"]
-        )
 
 
 @requires_libero_demo
@@ -197,9 +190,10 @@ class TestGenerateStats:
 
         for feature in ("observation.state", "action"):
             data = np.vstack([np.asarray(x, dtype=np.float32) for x in raw[feature]])
+            data_fp64 = data.astype(np.float64)
             expected = {
-                "mean": np.mean(data, axis=0),
-                "std": np.std(data, axis=0),
+                "mean": data_fp64.mean(axis=0),
+                "std": data_fp64.std(axis=0),
                 "min": np.min(data, axis=0),
                 "max": np.max(data, axis=0),
                 "q01": np.quantile(data, 0.01, axis=0),

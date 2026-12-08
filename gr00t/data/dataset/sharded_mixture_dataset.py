@@ -53,99 +53,47 @@ def merge_statistics(
     weights, computing weighted means and variances while preserving min/max/quantile
     information across all datasets.
 
-    The weighted variance computation uses the formula:
-    Var_combined = Σ(w_i * (σ_i² + μ_i²)) - (Σ(w_i * μ_i))²
+    The pooled variance is the weighted sum of within-dataset variances and
+    squared distances to the pooled mean. This avoids subtracting nearly equal
+    second moments for near-constant features.
 
     Args:
         per_dataset_stats: List of per-dataset statistics dictionaries.
-            Each element has structure: {modality: {joint_group: {stat_type: values}}}
-            Example: {"state": {"gripper": {"mean": [0.1, 0.2], "std": [0.5, 0.3]}}}
+            Each element maps joint groups to their stat types and values.
         dataset_sampling_weights: Weights for combining dataset statistics.
             Should sum to 1.0 or will be normalized.
-        is_relative_stats: Whether the statistics are relative (affects merging logic).
+        is_relative_stats: Retained for compatibility. Both per-feature and
+            per-timestep statistics are merged along the dataset axis.
 
     Returns:
-        Combined statistics dictionary with same structure as input, containing
-        weighted averages for mean/std and global min/max/quantiles across datasets.
+        Pooled mean and population standard deviation, global extrema, and
+        conservative quantile bounds for each joint group.
     """
-    # Normalize sampling weights to sum to 1
-    dataset_sampling_weights = np.array(dataset_sampling_weights)
-    normalized_weights = dataset_sampling_weights / dataset_sampling_weights.sum()
+    weights = np.asarray(dataset_sampling_weights, dtype=np.float64)
+    weights = weights / weights.sum()
 
-    # Initialize overall statistics dict
     overall_stats: dict[str, dict[str, list[float]]] = {}
-
-    # Process each modality (e.g., "state", "action"). An entry is a real
-    # stats group iff it carries a "mean" field; anything else is sidecar
-    # metadata that producers may co-locate at the top level (e.g. the
-    # __fingerprints__ cache map written by generate_rel_stats) and must be
-    # skipped rather than merged. Structural duck-typing keeps this consumer
-    # decoupled from whatever sidecar names the producer adopts.
-    for modality, modality_stats in per_dataset_stats[0].items():
-        if not isinstance(modality_stats, dict) or "mean" not in modality_stats:
+    for group, group_stats in per_dataset_stats[0].items():
+        # Stats groups carry a mean. Cache metadata such as __fingerprints__ is skipped.
+        if not isinstance(group_stats, dict) or "mean" not in group_stats:
             continue
-        # Get dimensionality from first dataset (assumed consistent)
-        dim = (
-            [len(modality_stats["mean"])]
-            if not is_relative_stats
-            else np.array(modality_stats["mean"]).shape
-        )
+        entries = [dataset_stats[group] for dataset_stats in per_dataset_stats]
+        means = np.asarray([entry["mean"] for entry in entries], dtype=np.float64)
+        stds = np.asarray([entry["std"] for entry in entries], dtype=np.float64)
+        overall_mean = np.tensordot(weights, means, axes=1)
+        overall_variance = np.tensordot(weights, stds**2 + (means - overall_mean) ** 2, axes=1)
+        overall_min = np.min([entry["min"] for entry in entries], axis=0)
+        overall_max = np.max([entry["max"] for entry in entries], axis=0)
 
-        # Initialize accumulators for weighted mean and variance computation
-        weighted_means = np.zeros(dim)
-        weighted_squares = np.zeros(dim)
-
-        # Collect min/max/quantiles from all datasets for global computation
-        min_list = []
-        max_list = []
-        q01_list = []
-        q99_list = []
-
-        # Accumulate weighted statistics across datasets
-        for dataset_idx, dataset_stats in enumerate(per_dataset_stats):
-            w_i = normalized_weights[dataset_idx]
-            stats = dataset_stats[modality]
-            means = np.array(stats["mean"])
-            stds = np.array(stats["std"])
-
-            # Update weighted sums for mean and variance calculation
-            weighted_means += w_i * means
-            weighted_squares += w_i * (stds**2 + means**2)
-
-            # Collect extremes and quantiles for global computation
-            min_list.append(stats["min"])
-            max_list.append(stats["max"])
-            q01_list.append(stats["q01"])
-            q99_list.append(stats["q99"])
-
-        # Compute final combined statistics
-        overall_mean = weighted_means.tolist()
-
-        # Global min/max across all datasets
-        overall_min = np.min(np.array(min_list), axis=0)
-        overall_max = np.max(np.array(max_list), axis=0)
-
-        # Roundoff in the second-moment subtraction can land slightly negative (NaN after sqrt)
-        # or slightly positive (tiny nonzero std); clamp, then zero dimensions that are constant
-        # across every dataset.
-        overall_variance = np.maximum(weighted_squares - weighted_means**2, 0.0)
+        # Older dataset stats can report a positive std for a constant feature.
         overall_variance[overall_min == overall_max] = 0.0
-        overall_std = np.sqrt(overall_variance).tolist()
-
-        # Global quantiles (conservative bounds across datasets)
-        q01_array = np.array(q01_list)
-        q99_array = np.array(q99_list)
-        weighted_q01 = np.min(q01_array, axis=0).tolist()
-        weighted_q99 = np.max(q99_array, axis=0).tolist()
-
-        # Store combined statistics for this modality
-        overall_stats[modality] = {
+        overall_stats[group] = {
             "min": overall_min.tolist(),
             "max": overall_max.tolist(),
-            "mean": overall_mean,
-            "std": overall_std,
-            "q01": weighted_q01,
-            "q99": weighted_q99,
+            "mean": overall_mean.tolist(),
+            "std": np.sqrt(np.maximum(overall_variance, 0.0)).tolist(),
+            "q01": np.min([entry["q01"] for entry in entries], axis=0).tolist(),
+            "q99": np.max([entry["q99"] for entry in entries], axis=0).tolist(),
         }
 
     return overall_stats
