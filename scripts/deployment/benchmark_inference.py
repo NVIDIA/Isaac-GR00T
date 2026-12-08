@@ -507,6 +507,14 @@ def main(args: BenchmarkConfig | None = None):
     )
 
     denoising_steps = policy.model.action_head.num_inference_timesteps
+    override_steps = os.getenv("GR00T_DENOISING_STEPS")
+    if override_steps is not None:
+        requested_steps = int(override_steps)
+        if requested_steps < 1:
+            raise ValueError("GR00T_DENOISING_STEPS must be positive")
+        policy.model.action_head.num_inference_timesteps = requested_steps
+        denoising_steps = requested_steps
+        print(f"Overriding denoising steps with GR00T_DENOISING_STEPS={requested_steps}")
     action_horizon = policy.model.action_head.action_horizon
     print(f"Action Horizon: {action_horizon}")
     print(f"Denoising Steps: {denoising_steps}")
