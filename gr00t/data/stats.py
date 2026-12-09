@@ -60,6 +60,8 @@ logger = logging.getLogger(__name__)
 # per-entry stat dicts; in-tree consumers always look up entries by name, so
 # the reserved key does not collide.
 STATS_FINGERPRINTS_KEY = "__fingerprints__"
+# Bump when the dataset statistics algorithm changes so training refreshes cached entries.
+STATS_VERSION = 2
 
 
 def _load_stats_cache(path: Path) -> dict[str, Any]:
@@ -170,8 +172,8 @@ def calculate_dataset_statistics(
             [np.asarray(x, dtype=np.float32) for x in all_low_dim_data[le_modality]]
         )
         dataset_statistics[le_modality] = dict(
-            mean=np.mean(np_data, axis=0).tolist(),
-            std=np.std(np_data, axis=0).tolist(),
+            mean=np.mean(np_data, axis=0, dtype=np.float64).tolist(),
+            std=np.std(np_data, axis=0, dtype=np.float64).tolist(),
             min=np.min(np_data, axis=0).tolist(),
             max=np.max(np_data, axis=0).tolist(),
             q01=np.quantile(np_data, 0.01, axis=0).tolist(),
@@ -181,7 +183,7 @@ def calculate_dataset_statistics(
 
 
 def _compute_stats_fingerprint(feature_name: str, feature_meta: dict) -> str:
-    """Hash the per-feature schema in ``info.json`` that drives ``calculate_dataset_statistics``.
+    """Hash the per-feature schema in ``info.json`` and the statistics algorithm version.
 
     Without this, ``meta/stats.json`` was reused whenever every feature name was
     still present, even if the underlying ``dtype`` / ``shape`` had changed
@@ -190,6 +192,7 @@ def _compute_stats_fingerprint(feature_name: str, feature_meta: dict) -> str:
     invalidate just that feature's cached entry.
     """
     payload = {
+        "stats_version": STATS_VERSION,
         "feature": feature_name,
         "dtype": feature_meta.get("dtype"),
         "shape": feature_meta.get("shape"),
@@ -202,10 +205,8 @@ def _stale_features(stats: dict | None, le_features: dict, lowdim_features: list
     """Return the subset of ``lowdim_features`` whose cached entry is missing or stale.
 
     A feature is considered fresh iff its stat-dict has all six fields and its
-    fingerprint in ``__fingerprints__`` matches the canonical hash for its
-    current ``info.json`` schema. Anything else (missing info entry, missing
-    stat entry, missing stat field, missing fingerprint, mismatched
-    fingerprint) is treated as stale and recomputed.
+    fingerprint in ``__fingerprints__`` matches its current ``info.json`` schema
+    and statistics algorithm version.
     """
     if stats is None:
         return list(lowdim_features)
@@ -233,8 +234,8 @@ def check_stats_validity(dataset_path: Path | str, features: list[str]):
     """Return True iff every feature in ``features`` has a fingerprint-matching cached entry.
 
     A True result means ``generate_stats`` can skip recomputation entirely. We
-    re-derive the expected fingerprint from the *current* ``info.json`` so any
-    schema drift since the cache was written invalidates it.
+    re-derive the expected fingerprint so schema or algorithm changes
+    since the cache was written invalidate it.
     """
     dataset_path = Path(dataset_path)
     stats = _load_stats_cache(dataset_path / LE_ROBOT_STATS_FILENAME)
@@ -375,18 +376,20 @@ def calculate_stats_for_key(
         if max_episodes != -1 and episode_id >= max_episodes:
             break
         trajectories.extend(loader.load_relative_actions(episode_id))
+    np_data = np.asarray(trajectories)
+    del trajectories
     return {
-        "max": np.max(trajectories, axis=0),
-        "min": np.min(trajectories, axis=0),
-        "q01": np.quantile(trajectories, 0.01, axis=0),
-        "q99": np.quantile(trajectories, 0.99, axis=0),
-        "mean": np.mean(trajectories, axis=0),
-        "std": np.std(trajectories, axis=0),
+        "max": np.max(np_data, axis=0),
+        "min": np.min(np_data, axis=0),
+        "q01": np.quantile(np_data, 0.01, axis=0),
+        "q99": np.quantile(np_data, 0.99, axis=0),
+        "mean": np.mean(np_data, axis=0, dtype=np.float64),
+        "std": np.std(np_data, axis=0, dtype=np.float64),
     }
 
 
 def _compute_relative_action_fingerprint(embodiment_tag: EmbodimentTag, action_key: str) -> str:
-    """Hash the inputs that change ``calculate_stats_for_key``'s output.
+    """Hash the inputs and version of ``calculate_stats_for_key``.
 
     Cached entries in ``relative_stats.json`` are only safe to reuse when every
     such input matches what they were computed under. A stats file produced for
@@ -399,6 +402,7 @@ def _compute_relative_action_fingerprint(embodiment_tag: EmbodimentTag, action_k
     idx = action_modality.modality_keys.index(action_key)
     action_config = action_modality.action_configs[idx]
     payload = {
+        "stats_version": STATS_VERSION,
         "embodiment_tag": embodiment_tag.value,
         "action_key": action_key,
         "action_delta_indices": list(action_modality.delta_indices),

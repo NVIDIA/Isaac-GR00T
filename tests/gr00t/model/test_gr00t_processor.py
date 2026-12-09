@@ -61,6 +61,53 @@ def proc_config():
         return json.load(f)["processor_kwargs"]
 
 
+def test_legacy_checkpoint_keeps_saved_mean_std(tmp_path):
+    from gr00t.model.gr00t_n1d7 import processing_gr00t_n1d7 as processor_module
+
+    group = {
+        "delta_indices": [0],
+        "modality_keys": ["joint"],
+        "mean_std_embedding_keys": ["joint"],
+    }
+    config = {
+        "processor_kwargs": {
+            "modality_configs": {EMBODIMENT: {"state": group, "action": group}},
+            "clip_outliers": False,
+            "image_crop_size": [224, 224],
+            "image_target_size": [224, 224],
+        }
+    }
+    # A legacy positive std for a constant dimension must still be used.
+    bounds = [0.75, 1.25]
+    stat = {
+        "mean": [0.75 - 2**-20, 1.25],
+        "std": [2**-19, 0.0],
+        "min": bounds,
+        "max": bounds,
+        "q01": bounds,
+        "q99": bounds,
+    }
+    stats = {EMBODIMENT: {"state": {"joint": stat}, "action": {"joint": stat}}}
+    (tmp_path / "processor_config.json").write_text(json.dumps(config))
+    (tmp_path / "statistics.json").write_text(json.dumps(stats))
+
+    with patch.object(processor_module, "build_processor", return_value=MagicMock()):
+        processor = processor_module.Gr00tN1d7Processor.from_pretrained(tmp_path)
+    corrected = dict(stat, mean=bounds, std=[0.0, 0.0])
+    processor.set_statistics(
+        {EMBODIMENT: {"state": {"joint": corrected}, "action": {"joint": corrected}}},
+        override=False,
+    )
+
+    actions = {"joint": np.array([bounds], dtype=np.float32)}
+    normalized = processor.state_action_processor.apply_action(actions, EMBODIMENT)
+    np.testing.assert_array_equal(normalized["joint"], [[0.5, 1.25]])
+    decoded = processor.state_action_processor.unapply_action(normalized, EMBODIMENT)
+    np.testing.assert_array_equal(decoded["joint"], actions["joint"])
+    processor.save_pretrained(tmp_path / "resaved")
+    assert json.loads((tmp_path / "resaved" / "statistics.json").read_text()) == stats
+
+
 def test_from_pretrained_passes_hub_kwargs_to_cached_file(tmp_path):
     """Repo-id processor loads must honor the HF local/cache kwargs from conftest."""
     from gr00t.model.gr00t_n1d7 import processing_gr00t_n1d7 as processor_module
