@@ -290,6 +290,7 @@ def _extract_video_segment(
     *,
     root: Path,
     new_root: Path,
+    frame_count: int | None = None,
 ) -> None:
     src, dst = _validate_video_paths(src, dst, root=root, new_root=new_root)
 
@@ -306,28 +307,38 @@ def _extract_video_segment(
     # Validate duration is reasonable
     if duration > 3600:  # 1 hour max
         raise ValueError(f"Video segment duration too long: {duration} seconds")
+    if frame_count is not None and frame_count <= 0:
+        raise ValueError(f"Video segment frame count must be positive: {frame_count}")
 
     dst.parent.mkdir(parents=True, exist_ok=True)
 
-    # Build command with validated parameters
+    # Seek after opening the input and re-encode so a non-keyframe episode start
+    # cannot pull frames from the preceding episode into the output clip.
     cmd = [
         "ffmpeg",
         "-hide_banner",
         "-loglevel",
         "error",
-        "-ss",
-        f"{start:.6f}",
         "-i",
         str(src),
-        "-t",
-        f"{duration:.6f}",
-        "-c",
-        "copy",
-        "-avoid_negative_ts",
-        "1",
-        "-y",
-        str(dst),
+        "-ss",
+        f"{start:.6f}",
     ]
+    if frame_count is None:
+        cmd.extend(["-t", f"{duration:.6f}"])
+    else:
+        cmd.extend(["-frames:v", str(frame_count)])
+    cmd.extend(
+        [
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-an",
+            "-y",
+            str(dst),
+        ]
+    )
 
     try:
         # Use more secure subprocess call with explicit timeout
@@ -392,6 +403,12 @@ def convert_videos(
                 episode_index = int(record["episode_index"])
                 start = float(record[f"videos/{video_key}/from_timestamp"])
                 end = float(record[f"videos/{video_key}/to_timestamp"])
+                try:
+                    frame_count = int(record["length"])
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise ValueError(
+                        f"Episode {episode_index} is missing a valid frame count in 'length'"
+                    ) from exc
 
                 dest_chunk = episode_index // chunks_size
                 dest_path = new_root / LEGACY_VIDEO_PATH_TEMPLATE.format(
@@ -401,7 +418,13 @@ def convert_videos(
                 )
 
                 _extract_video_segment(
-                    src_path, dest_path, start=start, end=end, root=root, new_root=new_root
+                    src_path,
+                    dest_path,
+                    start=start,
+                    end=end,
+                    root=root,
+                    new_root=new_root,
+                    frame_count=frame_count,
                 )
 
 
