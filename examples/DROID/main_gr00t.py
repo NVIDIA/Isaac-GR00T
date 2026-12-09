@@ -25,6 +25,7 @@ import datetime
 import faulthandler
 import os
 import signal
+import sys
 import time
 from collections import deque
 
@@ -98,6 +99,8 @@ class Args:
 
     debug: bool = False
     vis_cameras: bool = False
+    # Save client-side dispatch timing and targets in a JSON file for each rollout.
+    trace_actions: bool = False
 
     delay_seconds: int = 5
 
@@ -210,12 +213,20 @@ def main(args: Args):
 
         time.sleep(args.delay_seconds)
 
+        trace = None
+        if args.trace_actions:
+            from action_trace import ActionTrace
+
+            trace = ActionTrace(DROID_CONTROL_FREQUENCY)
+            chunk_index = -1
+
         # Rollout parameters
         actions_from_chunk_completed = 0
         pred_action_chunk = None
 
         # Prepare to save video of rollout
         timestamp = datetime.datetime.now().strftime("%Y_%m_%d_%H:%M:%S")
+        trace_path = os.path.join(results_dir, f"action_trace_{timestamp}.json")
         video = []
         if args.debug:
             model_wrist_image_writer = imageio.get_writer(
@@ -245,6 +256,8 @@ def main(args: Args):
 
         for t_step in bar:
             step_start_time = time.time()
+            if trace is not None:
+                step_started_ns = time.perf_counter_ns()
             try:
                 # Get the current observation
                 obs_start_time = time.time()
@@ -254,6 +267,8 @@ def main(args: Args):
                     # Save the first observation to disk
                     save_to_disk=t_step == 0,
                 )
+                if trace is not None:
+                    observation_ready_ns = time.perf_counter_ns()
                 obs_time = time.time() - obs_start_time
                 obs_times.append(obs_time)
 
@@ -348,6 +363,11 @@ def main(args: Args):
                         axis=1,
                     )
 
+                    if trace is not None:
+                        chunk_index += 1
+                        chunk_observation_ready_ns = observation_ready_ns
+                        chunk_ready_ns = time.perf_counter_ns()
+
                 # Select current action to execute from chunk
                 action = pred_action_chunk[actions_from_chunk_completed]
                 actions_from_chunk_completed += 1
@@ -358,7 +378,21 @@ def main(args: Args):
                 else:
                     action = np.concatenate([action[:-1], np.zeros((1,))])
 
+                if trace is not None:
+                    dispatch_ns = time.perf_counter_ns()
                 env.step(action)
+                if trace is not None:
+                    step_finished_ns = time.perf_counter_ns()
+                    trace.record(
+                        chunk_index=chunk_index,
+                        step_in_chunk=actions_from_chunk_completed - 1,
+                        observation_ready_ns=chunk_observation_ready_ns,
+                        chunk_ready_ns=chunk_ready_ns,
+                        dispatch_ns=dispatch_ns,
+                        work_ns=step_finished_ns - step_started_ns,
+                        joint_targets=action[:-1].tolist(),
+                        gripper_target=float(action[-1]),
+                    )
                 action_count += 1
 
                 # Sleep to match DROID data collection frequency
@@ -391,6 +425,22 @@ def main(args: Args):
                 )
             except KeyboardInterrupt:
                 break
+            except Exception:
+                if trace is not None:
+                    try:
+                        trace.write(trace_path)
+                    except OSError as trace_error:
+                        print(
+                            f"Could not save action trace to {trace_path}: {trace_error}",
+                            file=sys.stderr,
+                        )
+                    else:
+                        print(f"Partial action trace saved to {trace_path}", file=sys.stderr)
+                raise
+
+        if trace is not None:
+            trace.write(trace_path)
+            print(f"Action trace saved to {trace_path}")
 
         os.makedirs(os.path.join(results_dir, "videos"), exist_ok=True)
         video = np.stack(video)
