@@ -404,6 +404,36 @@ def benchmark_backend(policy, observation, num_iterations, warmup, flat_e2e, pro
     return components
 
 
+@torch.inference_mode()
+def compare_compiled_action_head(
+    eager_action_head, compiled_action_head, backbone_outputs, action_inputs, seed: int
+) -> dict[str, float | int | bool]:
+    """Compare eager and compiled DiT outputs from the same backbone features."""
+    torch.manual_seed(seed)
+    eager_output = eager_action_head.get_action(backbone_outputs, action_inputs)["action_pred"]
+    torch.cuda.synchronize()
+
+    torch.manual_seed(seed)
+    compiled_output = compiled_action_head.get_action(backbone_outputs, action_inputs)["action_pred"]
+    torch.cuda.synchronize()
+
+    eager_float = eager_output.float()
+    compiled_float = compiled_output.float()
+    delta = (compiled_float - eager_float).abs()
+    eager_flat = eager_float.reshape(-1)
+    compiled_flat = compiled_float.reshape(-1)
+    cosine = torch.dot(eager_flat, compiled_flat) / (
+        eager_flat.norm() * compiled_flat.norm()
+    ).clamp_min(1e-12)
+    return {
+        "shape": list(eager_output.shape),
+        "max_abs_error": float(delta.max().item()),
+        "mean_abs_error": float(delta.mean().item()),
+        "cosine_similarity": float(cosine.item()),
+        "finite": bool(torch.isfinite(compiled_float).all().item()),
+    }
+
+
 def print_markdown_table(results, device_name, denoising_steps):
     """Print results as a markdown table using median for robustness."""
     print("\n" + "=" * 100)
@@ -414,6 +444,8 @@ def print_markdown_table(results, device_name, denoising_steps):
     print("| Device | Mode | E2E |")
     print("|--------|------|-----|")
     for mode, data in results.items():
+        if "e2e" not in data:
+            continue
         print(f"| {device_name} | {mode} | {np.median(data['e2e']):.1f} ms |")
 
 
@@ -734,6 +766,18 @@ def main(args: BenchmarkConfig | None = None):
         print("(This may take a while due to JIT compilation on first run)")
         print("-" * 50)
 
+        parity_backbone_outputs = None
+        parity_action_inputs = None
+        parity_eager_action_head = None
+        if os.getenv("GR00T_PARITY", "0") == "1":
+            with torch.inference_mode():
+                parity_processed = prepare_model_inputs(policy, first_observation)
+                parity_backbone_inputs, parity_action_inputs = policy.model.prepare_input(
+                    parity_processed
+                )
+                parity_backbone_outputs = policy.model.backbone(parity_backbone_inputs)
+                parity_eager_action_head = policy.model.action_head
+
         # Free the eager policy before loading the compiled instance to avoid
         # holding two full model copies in GPU memory simultaneously (OOM on Orin).
         del policy
@@ -769,6 +813,17 @@ def main(args: BenchmarkConfig | None = None):
             print(f"  Backbone:        {np.median(components['backbone']):.0f} ms")
         if not args.flat_e2e:
             print(f"  Action Head:     {np.median(components['action_head']):.0f} ms")
+
+        if os.getenv("GR00T_PARITY", "0") == "1":
+            parity = compare_compiled_action_head(
+                parity_eager_action_head,
+                policy_compiled.model.action_head,
+                parity_backbone_outputs,
+                parity_action_inputs,
+                args.seed,
+            )
+            results["torch.compile_parity"] = parity
+            print("  DiT parity:      " + json.dumps(parity, sort_keys=True))
 
     # ========================================
     # 3. TensorRT (if available)
@@ -852,6 +907,8 @@ def main(args: BenchmarkConfig | None = None):
     print(f"Denoising Steps: {denoising_steps}")
 
     for mode, data in results.items():
+        if "e2e" not in data:
+            continue
         print(f"\n{mode}:")
         e2e = data["e2e"]
         print(
