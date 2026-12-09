@@ -790,9 +790,21 @@ def main(args: BenchmarkConfig | None = None):
             device=device,
             strict=True,
         )
-        policy_compiled.model.action_head.model.forward = torch.compile(
-            policy_compiled.model.action_head.model.forward, mode="max-autotune"
-        )
+        compile_target = os.getenv("GR00T_COMPILE_TARGET", "dit")
+        if compile_target == "action_head":
+            policy_compiled.model.action_head.get_action_with_features = torch.compile(
+                policy_compiled.model.action_head.get_action_with_features,
+                mode="max-autotune",
+            )
+        elif compile_target == "dit":
+            policy_compiled.model.action_head.model.forward = torch.compile(
+                policy_compiled.model.action_head.model.forward, mode="max-autotune"
+            )
+        else:
+            raise ValueError(
+                "GR00T_COMPILE_TARGET must be 'dit' or 'action_head', "
+                f"got {compile_target!r}"
+            )
 
         # Compilation occurs during untimed warmup, with the same count as other modes.
         components = benchmark_backend(
