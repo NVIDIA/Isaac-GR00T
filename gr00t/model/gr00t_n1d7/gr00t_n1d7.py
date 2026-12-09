@@ -528,6 +528,11 @@ class Gr00tN1d7ActionHead(nn.Module):
             sa_embs = torch.cat((state_features, action_features), dim=1)
 
             # Run model forward.
+            if (
+                os.getenv("GR00T_CUDAGRAPH_STEP", "0") == "1"
+                and hasattr(torch.compiler, "cudagraph_mark_step_begin")
+            ):
+                torch.compiler.cudagraph_mark_step_begin()
             with _nvtx_range(f"gr00t.action_head.denoising_step.{t}.dit"):
                 if self.config.use_alternate_vl_dit:
                     model_output = self.model(

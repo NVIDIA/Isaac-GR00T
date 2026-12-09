@@ -796,13 +796,24 @@ def main(args: BenchmarkConfig | None = None):
                 policy_compiled.model.action_head.get_action_with_features,
                 mode="max-autotune",
             )
+        elif compile_target == "dit_plus_io":
+            action_head = policy_compiled.model.action_head
+            action_head.action_encoder.forward = torch.compile(
+                action_head.action_encoder.forward, mode="max-autotune"
+            )
+            action_head.action_decoder.forward = torch.compile(
+                action_head.action_decoder.forward, mode="max-autotune"
+            )
+            action_head.model.forward = torch.compile(
+                action_head.model.forward, mode="max-autotune"
+            )
         elif compile_target == "dit":
             policy_compiled.model.action_head.model.forward = torch.compile(
                 policy_compiled.model.action_head.model.forward, mode="max-autotune"
             )
         else:
             raise ValueError(
-                "GR00T_COMPILE_TARGET must be 'dit' or 'action_head', "
+                "GR00T_COMPILE_TARGET must be 'dit', 'dit_plus_io', or 'action_head', "
                 f"got {compile_target!r}"
             )
 
