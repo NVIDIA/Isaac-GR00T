@@ -302,13 +302,28 @@ def benchmark_components(policy, observation, num_iterations=20, warmup=3):
     # Benchmark backbone and action head (GPU-bound)
     backbone_times = []
     action_head_times = []
+    profile_enabled = os.getenv("GR00T_TORCH_PROFILE", "0") == "1"
+    backbone_profiler = None
+    action_profiler = None
 
     for i in range(num_iterations):
         obs = observations[i % num_obs]
         collated_inputs = prepare_model_inputs(policy, obs)
 
+        # Optional one-iteration operator profile. Keep it disabled by default
+        # because profiler instrumentation perturbs latency measurements.
         # Backbone timing
         torch.cuda.synchronize()
+        if profile_enabled and i == 0:
+            backbone_profiler = torch.profiler.profile(
+                activities=[
+                    torch.profiler.ProfilerActivity.CPU,
+                    torch.profiler.ProfilerActivity.CUDA,
+                ],
+                record_shapes=True,
+                with_stack=False,
+            )
+            backbone_profiler.start()
         start = time.perf_counter()
         with torch.inference_mode():
             backbone_inputs, action_inputs = policy.model.prepare_input(collated_inputs)
@@ -317,14 +332,46 @@ def benchmark_components(policy, observation, num_iterations=20, warmup=3):
         end = time.perf_counter()
         backbone_times.append(end - start)
 
+        if backbone_profiler is not None:
+            torch.cuda.synchronize()
+            backbone_profiler.stop()
+            print(
+                "\nOptional backbone operator profile (one iteration, sorted by self CUDA time):\n"
+                + backbone_profiler.key_averages(group_by_input_shape=True).table(
+                    sort_by="self_cuda_time_total", row_limit=30
+                )
+            )
+            backbone_profiler = None
+
         # Action head timing
         torch.cuda.synchronize()
+        if profile_enabled and i == 0:
+            action_profiler = torch.profiler.profile(
+                activities=[
+                    torch.profiler.ProfilerActivity.CPU,
+                    torch.profiler.ProfilerActivity.CUDA,
+                ],
+                record_shapes=True,
+                with_stack=False,
+            )
+            action_profiler.start()
         start = time.perf_counter()
         with torch.inference_mode():
             _ = policy.model.action_head.get_action(backbone_outputs, action_inputs)
         torch.cuda.synchronize()
         end = time.perf_counter()
         action_head_times.append(end - start)
+
+        if action_profiler is not None:
+            torch.cuda.synchronize()
+            action_profiler.stop()
+            print(
+                "\nOptional action-head operator profile (one iteration, sorted by self CUDA time):\n"
+                + action_profiler.key_averages(group_by_input_shape=True).table(
+                    sort_by="self_cuda_time_total", row_limit=30
+                )
+            )
+            action_profiler = None
 
     return {
         "backbone": np.array(backbone_times) * 1000,
@@ -357,6 +404,38 @@ def benchmark_backend(policy, observation, num_iterations, warmup, flat_e2e, pro
     return components
 
 
+@torch.inference_mode()
+def compare_compiled_action_head(
+    eager_action_head, compiled_action_head, backbone_outputs, action_inputs, seed: int
+) -> dict[str, float | int | bool]:
+    """Compare eager and compiled DiT outputs from the same backbone features."""
+    torch.manual_seed(seed)
+    eager_output = eager_action_head.get_action(backbone_outputs, action_inputs)["action_pred"]
+    torch.cuda.synchronize()
+
+    torch.manual_seed(seed)
+    compiled_output = compiled_action_head.get_action(backbone_outputs, action_inputs)[
+        "action_pred"
+    ]
+    torch.cuda.synchronize()
+
+    eager_float = eager_output.float()
+    compiled_float = compiled_output.float()
+    delta = (compiled_float - eager_float).abs()
+    eager_flat = eager_float.reshape(-1)
+    compiled_flat = compiled_float.reshape(-1)
+    cosine = torch.dot(eager_flat, compiled_flat) / (
+        eager_flat.norm() * compiled_flat.norm()
+    ).clamp_min(1e-12)
+    return {
+        "shape": list(eager_output.shape),
+        "max_abs_error": float(delta.max().item()),
+        "mean_abs_error": float(delta.mean().item()),
+        "cosine_similarity": float(cosine.item()),
+        "finite": bool(torch.isfinite(compiled_float).all().item()),
+    }
+
+
 def print_markdown_table(results, device_name, denoising_steps):
     """Print results as a markdown table using median for robustness."""
     print("\n" + "=" * 100)
@@ -367,6 +446,8 @@ def print_markdown_table(results, device_name, denoising_steps):
     print("| Device | Mode | E2E |")
     print("|--------|------|-----|")
     for mode, data in results.items():
+        if "e2e" not in data:
+            continue
         print(f"| {device_name} | {mode} | {np.median(data['e2e']):.1f} ms |")
 
 
@@ -460,6 +541,14 @@ def main(args: BenchmarkConfig | None = None):
     )
 
     denoising_steps = policy.model.action_head.num_inference_timesteps
+    override_steps = os.getenv("GR00T_DENOISING_STEPS")
+    if override_steps is not None:
+        requested_steps = int(override_steps)
+        if requested_steps < 1:
+            raise ValueError("GR00T_DENOISING_STEPS must be positive")
+        policy.model.action_head.num_inference_timesteps = requested_steps
+        denoising_steps = requested_steps
+        print(f"Overriding denoising steps with GR00T_DENOISING_STEPS={requested_steps}")
     action_horizon = policy.model.action_head.action_horizon
     print(f"Action Horizon: {action_horizon}")
     print(f"Denoising Steps: {denoising_steps}")
@@ -679,6 +768,18 @@ def main(args: BenchmarkConfig | None = None):
         print("(This may take a while due to JIT compilation on first run)")
         print("-" * 50)
 
+        parity_backbone_outputs = None
+        parity_action_inputs = None
+        parity_eager_action_head = None
+        if os.getenv("GR00T_PARITY", "0") == "1":
+            with torch.inference_mode():
+                parity_processed = prepare_model_inputs(policy, first_observation)
+                parity_backbone_inputs, parity_action_inputs = policy.model.prepare_input(
+                    parity_processed
+                )
+                parity_backbone_outputs = policy.model.backbone(parity_backbone_inputs)
+                parity_eager_action_head = policy.model.action_head
+
         # Free the eager policy before loading the compiled instance to avoid
         # holding two full model copies in GPU memory simultaneously (OOM on Orin).
         del policy
@@ -691,9 +792,32 @@ def main(args: BenchmarkConfig | None = None):
             device=device,
             strict=True,
         )
-        policy_compiled.model.action_head.model.forward = torch.compile(
-            policy_compiled.model.action_head.model.forward, mode="max-autotune"
-        )
+        compile_target = os.getenv("GR00T_COMPILE_TARGET", "dit")
+        if compile_target == "action_head":
+            policy_compiled.model.action_head.get_action_with_features = torch.compile(
+                policy_compiled.model.action_head.get_action_with_features,
+                mode="max-autotune",
+            )
+        elif compile_target == "dit_plus_io":
+            action_head = policy_compiled.model.action_head
+            action_head.action_encoder.forward = torch.compile(
+                action_head.action_encoder.forward, mode="max-autotune"
+            )
+            action_head.action_decoder.forward = torch.compile(
+                action_head.action_decoder.forward, mode="max-autotune"
+            )
+            action_head.model.forward = torch.compile(
+                action_head.model.forward, mode="max-autotune"
+            )
+        elif compile_target == "dit":
+            policy_compiled.model.action_head.model.forward = torch.compile(
+                policy_compiled.model.action_head.model.forward, mode="max-autotune"
+            )
+        else:
+            raise ValueError(
+                "GR00T_COMPILE_TARGET must be 'dit', 'dit_plus_io', or 'action_head', "
+                f"got {compile_target!r}"
+            )
 
         # Compilation occurs during untimed warmup, with the same count as other modes.
         components = benchmark_backend(
@@ -714,6 +838,17 @@ def main(args: BenchmarkConfig | None = None):
             print(f"  Backbone:        {np.median(components['backbone']):.0f} ms")
         if not args.flat_e2e:
             print(f"  Action Head:     {np.median(components['action_head']):.0f} ms")
+
+        if os.getenv("GR00T_PARITY", "0") == "1":
+            parity = compare_compiled_action_head(
+                parity_eager_action_head,
+                policy_compiled.model.action_head,
+                parity_backbone_outputs,
+                parity_action_inputs,
+                args.seed,
+            )
+            results["torch.compile_parity"] = parity
+            print("  DiT parity:      " + json.dumps(parity, sort_keys=True))
 
     # ========================================
     # 3. TensorRT (if available)
@@ -797,6 +932,8 @@ def main(args: BenchmarkConfig | None = None):
     print(f"Denoising Steps: {denoising_steps}")
 
     for mode, data in results.items():
+        if "e2e" not in data:
+            continue
         print(f"\n{mode}:")
         e2e = data["e2e"]
         print(
