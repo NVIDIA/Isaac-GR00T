@@ -414,7 +414,9 @@ def compare_compiled_action_head(
     torch.cuda.synchronize()
 
     torch.manual_seed(seed)
-    compiled_output = compiled_action_head.get_action(backbone_outputs, action_inputs)["action_pred"]
+    compiled_output = compiled_action_head.get_action(backbone_outputs, action_inputs)[
+        "action_pred"
+    ]
     torch.cuda.synchronize()
 
     eager_float = eager_output.float()

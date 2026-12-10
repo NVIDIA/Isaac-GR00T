@@ -13,9 +13,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from contextlib import contextmanager, nullcontext
 import logging
 import os
-from contextlib import contextmanager, nullcontext
 from typing import Any, Tuple
 
 import torch
@@ -44,9 +44,7 @@ def _nvtx_range(name: str):
     torch_profile_enabled = (
         os.getenv("GR00T_TORCH_PROFILE", "0") == "1" and torch.cuda.is_available()
     )
-    profile_scope = (
-        torch.profiler.record_function(name) if torch_profile_enabled else nullcontext()
-    )
+    profile_scope = torch.profiler.record_function(name) if torch_profile_enabled else nullcontext()
     if enabled:
         torch.cuda.nvtx.range_push(name)
     try:
@@ -528,9 +526,8 @@ class Gr00tN1d7ActionHead(nn.Module):
             sa_embs = torch.cat((state_features, action_features), dim=1)
 
             # Run model forward.
-            if (
-                os.getenv("GR00T_CUDAGRAPH_STEP", "0") == "1"
-                and hasattr(torch.compiler, "cudagraph_mark_step_begin")
+            if os.getenv("GR00T_CUDAGRAPH_STEP", "0") == "1" and hasattr(
+                torch.compiler, "cudagraph_mark_step_begin"
             ):
                 torch.compiler.cudagraph_mark_step_begin()
             with _nvtx_range(f"gr00t.action_head.denoising_step.{t}.dit"):
