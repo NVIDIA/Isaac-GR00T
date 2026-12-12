@@ -41,7 +41,7 @@ dependencies = [
     "omegaconf==2.3.0",
     "scipy==1.15.3",
     "wandb==0.23.0",
-    "pyzmq==27.0.1",
+    "pyomq==0.30.5",
     "torchcodec==0.15.0",
     "onnx==1.19.1",
     "onnxscript",

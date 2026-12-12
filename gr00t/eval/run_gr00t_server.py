@@ -19,6 +19,7 @@ import json
 import os
 from pathlib import Path
 import sys
+from typing import Literal
 
 from gr00t.data.embodiment_tags import EmbodimentTag
 from gr00t.data.types import ModalityConfig
@@ -80,6 +81,9 @@ class ServerConfig:
 
     port: int = DEFAULT_MODEL_SERVER_PORT
     """Port number for the server"""
+
+    transport: Literal["tcp", "lz4+tcp", "zstd+tcp"] = "tcp"
+    """Wire transport; clients must use the same. lz4+tcp and zstd+tcp compress messages"""
 
     strict: bool = True
     """Whether to enforce strict input and output validation"""
@@ -168,6 +172,7 @@ def main(config: ServerConfig):
         policy=policy,
         host=config.host,
         port=config.port,
+        transport=config.transport,
     ) as server:
         try:
             server.run()

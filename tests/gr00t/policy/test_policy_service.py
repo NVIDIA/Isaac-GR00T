@@ -29,8 +29,8 @@ from gr00t.data.types import ModalityConfig
 from gr00t.policy.server_client import MsgSerializer, PolicyClient, PolicyServer
 import msgpack
 import numpy as np
+import pyomq as zmq
 import pytest
-import zmq
 
 
 class MockPolicy:
@@ -148,6 +148,40 @@ class TestPolicyServerClient:
         client, _, _ = server_client
         with pytest.raises(RuntimeError, match="Unknown endpoint"):
             client.call_endpoint("nonexistent_endpoint", requires_input=False)
+
+
+@pytest.mark.timeout(30)
+class TestPolicyTransports:
+    """Compressed transports carry the same messages as plain TCP."""
+
+    @pytest.mark.parametrize("transport", ["lz4+tcp", "zstd+tcp"])
+    def test_get_action_roundtrip(self, transport):
+        port = _find_free_port()
+        policy = MockPolicy()
+        frame = np.tile(np.arange(224, dtype=np.uint8), (224, 3, 1)).transpose(0, 2, 1)
+        received = {}
+
+        def get_action(observation, options=None):
+            received["frame"] = observation["video"]["ego_view"]
+            return policy.get_action(observation, options)
+
+        with PolicyServer(policy, host="127.0.0.1", port=port, transport=transport) as server:
+            server.register_endpoint("get_action", get_action)
+            thread = threading.Thread(target=server.run, daemon=True)
+            thread.start()
+            with PolicyClient(
+                host="127.0.0.1", port=port, timeout_ms=5000, transport=transport
+            ) as client:
+                obs = {"video": {"ego_view": frame}}
+                action, _ = client.call_endpoint("get_action", {"observation": obs})
+                np.testing.assert_array_equal(received["frame"], frame)
+                assert "joint_pos" in action
+                client.kill_server()
+            thread.join(timeout=3)
+
+    def test_unknown_transport_is_rejected(self):
+        with pytest.raises(ValueError, match="Unknown transport"):
+            PolicyClient(host="127.0.0.1", port=_find_free_port(), transport="udp")
 
 
 @pytest.mark.timeout(30)
@@ -509,7 +543,7 @@ def test_client_closes_after_timeouts(attempts):
     """Undelivered timed-out requests must not block close()."""
     code = f"""
 import socket
-import zmq
+import pyomq as zmq
 from gr00t.policy.server_client import PolicyClient
 with socket.socket() as listener:
     listener.bind(("127.0.0.1", 0))
