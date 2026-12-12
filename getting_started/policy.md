@@ -307,6 +307,7 @@ uv run python gr00t/eval/run_gr00t_server.py \
 - `--device`: Device to run inference on (`cuda:0`, `cuda:1`, `cpu`, etc.)
 - `--host`: Host address (`127.0.0.1` for local only, `0.0.0.0` to accept external connections)
 - `--port`: Port number (default: 5555)
+- `--transport`: `tcp` (default), `lz4+tcp` or `zstd+tcp`. The compressed transports shrink camera frames on the wire; the client must use the same one
 - `--strict` / `--no-strict`: Enable or disable input/output validation (default: True)
 - `--use-sim-policy-wrapper`: Whether to use `Gr00tSimPolicyWrapper` for GR00T simulation environments (default: False)
 
@@ -348,6 +349,7 @@ action, info = policy.get_action(observation)
 **Parameters:**
 - `host`: Hostname or IP address of the policy server
 - `port`: Port number (must match server port)
+- `transport`: `tcp` (default), `lz4+tcp` or `zstd+tcp` (must match server transport)
 - `timeout_ms`: Timeout in milliseconds for network requests (default: 15000)
 - `api_token`: Optional API token for authentication (default: None)
 - `strict`: Enable client-side validation (usually False since server validates)
@@ -380,15 +382,16 @@ policy.kill_server()
 | `policy` | `BasePolicy` | *(required)* | The policy instance to serve (e.g., `Gr00tPolicy`, `ReplayPolicy`) |
 | `host` | `str` | `"*"` | Bind address. `"*"` accepts connections on all interfaces |
 | `port` | `int` | `5555` | TCP port for ZMQ REP socket |
+| `transport` | `str` | `"tcp"` | `"tcp"`, `"lz4+tcp"` or `"zstd+tcp"`; the compressed ones compress every message |
 | `api_token` | `str` | `None` | If set, clients must include a matching token in every request |
 
 **Built-in endpoints:** `get_action`, `reset`, `get_modality_config`, `ping`, `kill`. Custom endpoints can be added via `server.register_endpoint(name, handler)`.
 
 #### Error Handling
 
-The server-client uses ZeroMQ REQ/REP sockets over TCP with msgpack serialization.
+The server-client uses ZeroMQ REQ/REP sockets ([pyomq](https://github.com/paddor/omq.rs)) over TCP with msgpack serialization.
 
-- **Timeout:** If the server does not respond within `timeout_ms`, the ZMQ socket will raise `zmq.error.Again`. The default 15 s timeout accommodates cold-start model loading on the first call.
+- **Timeout:** If the server does not respond within `timeout_ms`, the client raises `pyomq.error.Again` (a `pyomq.ZMQError`). The default 15 s timeout accommodates cold-start model loading on the first call.
 - **Connection loss:** If `ping()` returns `False`, the client automatically recreates its ZMQ socket for the next attempt. Your control loop should retry or halt.
 - **Server-side errors:** Exceptions in the policy are caught, serialized as `{"error": "..."}`, and re-raised as `RuntimeError` on the client side.
 

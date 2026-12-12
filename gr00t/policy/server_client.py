@@ -22,12 +22,24 @@ from typing import Any, Callable
 import msgpack
 import msgpack_numpy as mnp
 import numpy as np
-import zmq
+import pyomq as zmq
 
 from gr00t.data.types import ModalityConfig
 from gr00t.data.utils import to_json_serializable
 
 from .policy import BasePolicy
+
+
+# Wire transports the server and client accept. Both ends must use the same one.
+# "lz4+tcp" and "zstd+tcp" compress every message on the wire, which pays off
+# for raw camera frames over Wi-Fi or a shared LAN.
+TRANSPORTS = ("tcp", "lz4+tcp", "zstd+tcp")
+
+
+def _endpoint(transport: str, host: str, port: int) -> str:
+    if transport not in TRANSPORTS:
+        raise ValueError(f"Unknown transport {transport!r}; expected one of {TRANSPORTS}")
+    return f"{transport}://{host}:{port}"
 
 
 class MsgSerializer:
@@ -176,15 +188,18 @@ class PolicyServer:
         host: str = "*",
         port: int = 5555,
         api_token: str = None,
+        transport: str = "tcp",
     ):
+        endpoint = _endpoint(transport, host, port)
         self.policy = policy
         self.host = host
         self.port = port
+        self.transport = transport
         self.running = True
         self._closed = False
         self.context = zmq.Context()
         self.socket = self.context.socket(zmq.REP)
-        self.socket.bind(f"tcp://{host}:{port}")
+        self.socket.bind(endpoint)
         self._endpoints: dict[str, EndpointHandler] = {}
         self.api_token = api_token
 
@@ -225,7 +240,7 @@ class PolicyServer:
     def __enter__(self):
         # Reached only after __init__ completed socket.bind(), so the socket is
         # guaranteed live here — safe to announce readiness.
-        print(f"\n✓ Server ready — listening on {self.host}:{self.port}\n")
+        print(f"\n✓ Server ready — listening on {self.transport}://{self.host}:{self.port}\n")
         return self
 
     def __exit__(self, exc_type, exc, tb):
@@ -291,8 +306,16 @@ class PolicyServer:
                 self.socket.send(MsgSerializer.to_bytes({"error": str(e)}))
 
     @staticmethod
-    def start_server(policy: BasePolicy, port: int, host: str = "*", api_token: str = None):
-        with PolicyServer(policy, host=host, port=port, api_token=api_token) as server:
+    def start_server(
+        policy: BasePolicy,
+        port: int,
+        host: str = "*",
+        api_token: str = None,
+        transport: str = "tcp",
+    ):
+        with PolicyServer(
+            policy, host=host, port=port, api_token=api_token, transport=transport
+        ) as server:
             server.run()
 
 
@@ -304,12 +327,15 @@ class PolicyClient(BasePolicy):
         timeout_ms: int = 15000,
         api_token: str = None,
         strict: bool = False,
+        transport: str = "tcp",
     ):
         super().__init__(strict=strict)
         self._closed = False
+        self._endpoint = _endpoint(transport, host, port)
         self.context = zmq.Context()
         self.host = host
         self.port = port
+        self.transport = transport
         self.timeout_ms = timeout_ms
         self.api_token = api_token
         self._init_socket()
@@ -325,7 +351,7 @@ class PolicyClient(BasePolicy):
         self.socket.setsockopt(zmq.LINGER, 0)
         self.socket.setsockopt(zmq.RCVTIMEO, self.timeout_ms)
         self.socket.setsockopt(zmq.SNDTIMEO, self.timeout_ms)
-        self.socket.connect(f"tcp://{self.host}:{self.port}")
+        self.socket.connect(self._endpoint)
 
     def ping(self) -> bool:
         try:

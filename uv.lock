@@ -719,7 +719,7 @@ dependencies = [
     { name = "opencv-python-headless" },
     { name = "pandas" },
     { name = "peft" },
-    { name = "pyzmq" },
+    { name = "pyomq" },
     { name = "scipy" },
     { name = "tensorrt-cu12", marker = "platform_machine == 'x86_64'" },
     { name = "tensorrt-cu12-libs", marker = "platform_machine == 'x86_64'" },
@@ -785,11 +785,11 @@ requires-dist = [
     { name = "peft", specifier = "==0.17.1" },
     { name = "pip-licenses", marker = "extra == 'dev'" },
     { name = "pre-commit", marker = "extra == 'dev'" },
+    { name = "pyomq", specifier = "==0.30.5" },
     { name = "pytest", marker = "extra == 'dev'" },
     { name = "pytest-cov", marker = "extra == 'dev'" },
     { name = "pytest-timeout", marker = "extra == 'dev'" },
     { name = "pytest-xdist", marker = "extra == 'dev'" },
-    { name = "pyzmq", specifier = "==27.0.1" },
     { name = "ruff", marker = "extra == 'dev'" },
     { name = "scipy", specifier = "==1.15.3" },
     { name = "tensorrt-cu12", marker = "platform_machine == 'x86_64'", specifier = ">=10.15.1.29" },
@@ -1843,6 +1843,22 @@ wheels = [
 ]
 
 [[package]]
+name = "pyomq"
+version = "0.30.5"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/1d/b5/825d36ee12014edd0e3f3604ad223e4dc6be8303e0e665ec9bf8c0c4beea/pyomq-0.30.5.tar.gz", hash = "sha256:5d7963c18e40e92505ac32956ff221b06d7a549df6eefe7818b4bff2e7481f83", size = 1604260, upload-time = "2026-12-04T22:15:29.802Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/53/34/09e0909b67cb83de883e3fcf0eff05af4ceccd9b0d5820beaf71c5bfb0a3/pyomq-0.30.5-cp312-abi3-macosx_10_12_x86_64.whl", hash = "sha256:d191c4eba8dcb9ea85c091730abb20a9b54a5c862e3382bbc198a36423f162b9", size = 4220825, upload-time = "2026-12-04T22:15:14.823Z" },
+    { url = "https://files.pythonhosted.org/packages/04/28/ef9e168610eb46e67abc3018819580d92f2f705602036f1650dbb95a59ba/pyomq-0.30.5-cp312-abi3-macosx_11_0_arm64.whl", hash = "sha256:08058a603c027db5e502ed73e22887c3c23eb829eb51f90a94174a80e3ce423f", size = 4065045, upload-time = "2026-12-04T22:15:17.428Z" },
+    { url = "https://files.pythonhosted.org/packages/55/65/02fe5fc79642cd7c2fac300cff77df4e1457a589dc0ff745a1e92bd1015f/pyomq-0.30.5-cp312-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:d8d1cceb98c7e573e0d7cfda8cccea52358f04c22b0acddc58f1a0a9d075cc3c", size = 4491557, upload-time = "2026-12-04T22:15:19.031Z" },
+    { url = "https://files.pythonhosted.org/packages/3a/54/d8bb7a317bfe2a774113c0d2c23a0be8de44294f8525f079a125a3a92ef5/pyomq-0.30.5-cp312-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:c79b493653bdb436e8d5687b9b0ebb7d40dc9f9feb0e9404a9df4b2ef26c5edd", size = 4566069, upload-time = "2026-12-04T22:15:20.655Z" },
+    { url = "https://files.pythonhosted.org/packages/da/08/abc72c2f65920a8cfb60d59af7e064fd5efb150ed9691a7d6a4042d1066e/pyomq-0.30.5-cp312-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:71a8c253493040565282f56e7e524f0f79490385fa49620b7f983774d39b2b64", size = 4667777, upload-time = "2026-12-04T22:15:22.507Z" },
+    { url = "https://files.pythonhosted.org/packages/e3/36/8df3e121a05d40c1f75a8a8147568bcc7bb307e6eb446779be172dc04301/pyomq-0.30.5-cp312-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:6b9774ea20341b7606df77c867007da9c901d98ccfadeef351ad1879abec77a0", size = 4795339, upload-time = "2026-12-04T22:15:24.141Z" },
+    { url = "https://files.pythonhosted.org/packages/d7/f9/3cf4007e47fa9fa066d837d005fa2c43a10ea1a8256d4ee46d9b4c213530/pyomq-0.30.5-cp312-abi3-win_amd64.whl", hash = "sha256:e8fe2629c833b949baffcaca57239e0c3c057acb4d9366653e9d874716cea236", size = 4458537, upload-time = "2026-12-04T22:15:26.289Z" },
+    { url = "https://files.pythonhosted.org/packages/3b/3a/7bd940b6ecceb84bbbecedcf3601cbe067a9757aaa02eec94c8ceec06a2c/pyomq-0.30.5-cp312-abi3-win_arm64.whl", hash = "sha256:4f159ca7f37ea726a2cd069e8e2f8ac4abde03a8112c87b95158cfaf1852718f", size = 4179995, upload-time = "2026-12-04T22:15:28.179Z" },
+]
+
+[[package]]
 name = "pyparsing"
 version = "3.3.2"
 source = { registry = "https://pypi.org/simple" }
@@ -1965,27 +1981,6 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/74/93/7baea19427dcfbe1e5a372d81473250b379f04b1bd3c4c5ff825e2327202/pyyaml-6.0.3-cp312-cp312-win32.whl", hash = "sha256:96b533f0e99f6579b3d4d4995707cf36df9100d67e0c8303a0c55b27b5f99bc5", size = 137658, upload-time = "2025-09-25T21:32:20.209Z" },
     { url = "https://files.pythonhosted.org/packages/86/bf/899e81e4cce32febab4fb42bb97dcdf66bc135272882d1987881a4b519e9/pyyaml-6.0.3-cp312-cp312-win_amd64.whl", hash = "sha256:5fcd34e47f6e0b794d17de1b4ff496c00986e1c83f7ab2fb8fcfe9616ff7477b", size = 154003, upload-time = "2025-09-25T21:32:21.167Z" },
     { url = "https://files.pythonhosted.org/packages/1a/08/67bd04656199bbb51dbed1439b7f27601dfb576fb864099c7ef0c3e55531/pyyaml-6.0.3-cp312-cp312-win_arm64.whl", hash = "sha256:64386e5e707d03a7e172c0701abfb7e10f0fb753ee1d773128192742712a98fd", size = 140344, upload-time = "2025-09-25T21:32:22.617Z" },
-]
-
-[[package]]
-name = "pyzmq"
-version = "27.0.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "cffi", marker = "implementation_name == 'pypy'" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/30/5f/557d2032a2f471edbcc227da724c24a1c05887b5cda1e3ae53af98b9e0a5/pyzmq-27.0.1.tar.gz", hash = "sha256:45c549204bc20e7484ffd2555f6cf02e572440ecf2f3bdd60d4404b20fddf64b", size = 281158, upload-time = "2025-08-03T05:05:40.352Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/0e/9b/c0957041067c7724b310f22c398be46399297c12ed834c3bc42200a2756f/pyzmq-27.0.1-cp312-abi3-macosx_10_15_universal2.whl", hash = "sha256:af7ebce2a1e7caf30c0bb64a845f63a69e76a2fadbc1cac47178f7bb6e657bdd", size = 1305432, upload-time = "2025-08-03T05:03:32.177Z" },
-    { url = "https://files.pythonhosted.org/packages/8e/55/bd3a312790858f16b7def3897a0c3eb1804e974711bf7b9dcb5f47e7f82c/pyzmq-27.0.1-cp312-abi3-manylinux2014_i686.manylinux_2_17_i686.whl", hash = "sha256:8f617f60a8b609a13099b313e7e525e67f84ef4524b6acad396d9ff153f6e4cd", size = 895095, upload-time = "2025-08-03T05:03:33.918Z" },
-    { url = "https://files.pythonhosted.org/packages/20/50/fc384631d8282809fb1029a4460d2fe90fa0370a0e866a8318ed75c8d3bb/pyzmq-27.0.1-cp312-abi3-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:1d59dad4173dc2a111f03e59315c7bd6e73da1a9d20a84a25cf08325b0582b1a", size = 651826, upload-time = "2025-08-03T05:03:35.818Z" },
-    { url = "https://files.pythonhosted.org/packages/7e/0a/2356305c423a975000867de56888b79e44ec2192c690ff93c3109fd78081/pyzmq-27.0.1-cp312-abi3-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:f5b6133c8d313bde8bd0d123c169d22525300ff164c2189f849de495e1344577", size = 839751, upload-time = "2025-08-03T05:03:37.265Z" },
-    { url = "https://files.pythonhosted.org/packages/d7/1b/81e95ad256ca7e7ccd47f5294c1c6da6e2b64fbace65b84fe8a41470342e/pyzmq-27.0.1-cp312-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:58cca552567423f04d06a075f4b473e78ab5bdb906febe56bf4797633f54aa4e", size = 1641359, upload-time = "2025-08-03T05:03:38.799Z" },
-    { url = "https://files.pythonhosted.org/packages/50/63/9f50ec965285f4e92c265c8f18344e46b12803666d8b73b65d254d441435/pyzmq-27.0.1-cp312-abi3-musllinux_1_2_i686.whl", hash = "sha256:4b9d8e26fb600d0d69cc9933e20af08552e97cc868a183d38a5c0d661e40dfbb", size = 2020281, upload-time = "2025-08-03T05:03:40.338Z" },
-    { url = "https://files.pythonhosted.org/packages/02/4a/19e3398d0dc66ad2b463e4afa1fc541d697d7bc090305f9dfb948d3dfa29/pyzmq-27.0.1-cp312-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:2329f0c87f0466dce45bba32b63f47018dda5ca40a0085cc5c8558fea7d9fc55", size = 1877112, upload-time = "2025-08-03T05:03:42.012Z" },
-    { url = "https://files.pythonhosted.org/packages/bf/42/c562e9151aa90ed1d70aac381ea22a929d6b3a2ce4e1d6e2e135d34fd9c6/pyzmq-27.0.1-cp312-abi3-win32.whl", hash = "sha256:57bb92abdb48467b89c2d21da1ab01a07d0745e536d62afd2e30d5acbd0092eb", size = 558177, upload-time = "2025-08-03T05:03:43.979Z" },
-    { url = "https://files.pythonhosted.org/packages/40/96/5c50a7d2d2b05b19994bf7336b97db254299353dd9b49b565bb71b485f03/pyzmq-27.0.1-cp312-abi3-win_amd64.whl", hash = "sha256:ff3f8757570e45da7a5bedaa140489846510014f7a9d5ee9301c61f3f1b8a686", size = 618923, upload-time = "2025-08-03T05:03:45.438Z" },
-    { url = "https://files.pythonhosted.org/packages/13/33/1ec89c8f21c89d21a2eaff7def3676e21d8248d2675705e72554fb5a6f3f/pyzmq-27.0.1-cp312-abi3-win_arm64.whl", hash = "sha256:df2c55c958d3766bdb3e9d858b911288acec09a9aab15883f384fc7180df5bed", size = 552358, upload-time = "2025-08-03T05:03:46.887Z" },
 ]
 
 [[package]]
