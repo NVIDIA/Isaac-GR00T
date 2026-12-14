@@ -39,6 +39,8 @@ import torch
 from transformers.trainer import TRAINER_STATE_NAME, Trainer, TrainerState, get_last_checkpoint
 from transformers.trainer_callback import TrainerCallback
 
+from gr00t.utils.shm import DATALOADER_MIN_SHM_BYTES, warn_if_shm_too_small
+
 
 class ProfCallback(TrainerCallback):
     def __init__(self, prof):
@@ -214,6 +216,9 @@ class Gr00tTrainer(Trainer):
         # multiprocessing_context can only be used with num_workers > 0
         if self.args.dataloader_num_workers > 0:
             dataloader_params["multiprocessing_context"] = self.multiprocessing_context
+            # Workers return batches via /dev/shm; warn before training starts
+            # rather than letting a small /dev/shm SIGBUS a worker later.
+            warn_if_shm_too_small(DATALOADER_MIN_SHM_BYTES)
 
         return torch.utils.data.DataLoader(self.train_dataset, **dataloader_params)
 
