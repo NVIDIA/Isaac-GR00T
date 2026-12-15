@@ -538,6 +538,7 @@ class LeRobotEpisodeLoader:
     def create_language_from_meta(
         self, episode_meta: dict, nframes: int, lang_key: str
     ) -> list[str]:
+        """Expand labels per frame, raising ValueError if a subtask ends past nframes."""
         if lang_key == "task":
             meta_language = random.choice(episode_meta["tasks"])
             new_languages = [meta_language] * nframes
@@ -546,12 +547,18 @@ class LeRobotEpisodeLoader:
             action_horizon = max(action_delta_indices) - min(action_delta_indices) + 1
             new_languages = [[] for _ in range(nframes)]
             sub_tasks = episode_meta["sub_tasks"]
-            for sub_task in sub_tasks:
+            for subtask_idx, sub_task in enumerate(sub_tasks):
                 start_idx, end_idx, sub_text = (
                     sub_task["start"],
                     sub_task["end"],
                     sub_task["text"],
                 )
+                if end_idx > nframes:
+                    raise ValueError(
+                        f"Invalid sub_tasks[{subtask_idx}] in episode "
+                        f"{episode_meta.get('episode_index', 'unknown')}: "
+                        f"[{start_idx}, {end_idx}) exceeds {nframes} frames"
+                    )
                 horizon = action_horizon // 2
                 for i in range(start_idx - horizon, end_idx):
                     if i < 0:
