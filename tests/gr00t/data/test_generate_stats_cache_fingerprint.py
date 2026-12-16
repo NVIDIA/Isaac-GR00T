@@ -368,6 +368,37 @@ class TestGenerateStatsCache:
             assert f in payload
             assert f in payload[STATS_FINGERPRINTS_KEY]
 
+    def test_stats_of_features_it_does_not_compute_are_kept(
+        self, dataset, lowdim_features, mock_calculate
+    ):
+        """LeRobot writes image stats into the same ``stats.json`` and reads them
+        back when training on the dataset; regenerating the low-dim stats must not
+        delete them."""
+        image_key = "observation.images.front"
+        features = {**lowdim_features, image_key: {"dtype": "video", "shape": [8, 8, 3]}}
+        image_stats = {"mean": [[[0.5]]] * 3, "std": [[[0.2]]] * 3, "count": [10]}
+        _write_meta(dataset, features, {image_key: image_stats})
+
+        generate_stats(dataset)
+
+        payload = json.loads((dataset / LE_ROBOT_STATS_FILENAME).read_text())
+        assert payload[image_key] == image_stats
+        assert image_key not in payload[STATS_FINGERPRINTS_KEY]
+
+    def test_feature_no_longer_float_drops_its_entry(
+        self, dataset, lowdim_features, mock_calculate
+    ):
+        _write_meta(dataset, lowdim_features)
+        generate_stats(dataset)
+
+        retyped = {**lowdim_features, "timestamp": {"dtype": "int64", "shape": [1]}}
+        (dataset / "meta" / "info.json").write_text(json.dumps(_info_json(retyped)))
+        generate_stats(dataset)
+
+        payload = json.loads((dataset / LE_ROBOT_STATS_FILENAME).read_text())
+        assert "timestamp" not in payload
+        assert "timestamp" not in payload[STATS_FINGERPRINTS_KEY]
+
     def test_corrupt_fingerprint_dict_is_self_healed(
         self, dataset, lowdim_features, mock_calculate
     ):

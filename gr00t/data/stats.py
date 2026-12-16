@@ -265,13 +265,20 @@ def generate_stats(dataset_path: Path | str):
     # so the on-disk file stays consistent with info.json under feature
     # churn — otherwise stale stat dicts accumulate without bound on shared
     # NFS. Any non-stat-dict, non-sidecar key is owned by an external writer
-    # and is left untouched.
+    # and is left untouched, and so are the stats of features this function
+    # never computes (e.g. LeRobot's image stats, which LeRobot itself still
+    # reads from the same file).
     fingerprints = existing.pop(STATS_FINGERPRINTS_KEY, None)
     if not isinstance(fingerprints, dict):
         fingerprints = {}
     lowdim_set = set(lowdim_features)
     dropped = False
-    for f in [k for k in list(existing) if k not in lowdim_set and isinstance(existing[k], dict)]:
+    for f in [
+        k
+        for k in list(existing)
+        if isinstance(existing[k], dict)
+        and (k not in le_features or (k not in lowdim_set and k in fingerprints))
+    ]:
         del existing[f]
         dropped = True
     for f in [k for k in list(fingerprints) if k not in lowdim_set]:
