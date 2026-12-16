@@ -337,7 +337,7 @@ The `modality.json` maps how the concatenated state/action arrays split into nam
 
 > To generate more DROID episodes: `python scripts/download_droid_sample.py --num-episodes 10`
 
-**Using your own data:** Convert your demonstrations to the format above. If coming from LeRobot v3, use the conversion helper in its own environment:
+**Using your own data:** Convert your demonstrations to the format above. LeRobot v3.0 datasets load as is: add `meta/modality.json` and use the dataset directly. To convert one to v2 anyway (for tools that only read v2), use the conversion helper in its own environment:
 ```bash
 cd scripts/lerobot_conversion
 uv venv

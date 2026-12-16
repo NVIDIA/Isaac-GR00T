@@ -10,9 +10,11 @@ This guide shows how to convert your robot data to work with our flavor of the [
 
 If you already have a dataset in the LeRobot v2 format, you can skip this section.
 
-If you have a dataset in the LeRobot v3.0 format, please use [this script](../scripts/lerobot_conversion/convert_v3_to_v2.py) to convert it to the LeRobot v2 format.
+If you have a dataset in the LeRobot v3.0 format, you can use it as is: add `meta/modality.json` (see [below](#the-metamodalityjson-configuration)) and point GR00T at the dataset root. The loader reads the v3.0 layout in place (consolidated `data/chunk-*/file-*.parquet`, concatenated `videos/<key>/chunk-*/file-*.mp4`, `meta/episodes/`, `meta/tasks.parquet`), so no conversion and no second copy of the videos is needed. The `modality.json` schema is the same for both versions; `original_key` names the LeRobot feature (for example `observation.images.front`), and `annotation.*` keys still map a `task_index`-style column to `meta/tasks.parquet`. Statistics are computed from the data files the same way as for v2; LeRobot's own entries in `meta/stats.json` (such as image statistics) are kept.
 
-> **Why LeRobot v2?** GR00T currently uses the LeRobot v2 data format because many upstream datasets (DROID, LIBERO, Bridge, etc.) are published in v2. We plan to support both v2 and v3 formats natively in a future release. For now, please convert v3 datasets to v2 using the script above.
+Converting to v2 with [this script](../scripts/lerobot_conversion/convert_v3_to_v2.py) is still possible, for tools that only read the v2 layout.
+
+> **LeRobot v2 and v3.0.** Many upstream datasets (DROID, LIBERO, Bridge, etc.) are published in v2, and newer LeRobot recordings use v3.0. GR00T reads both. The rest of this guide shows the v2 layout; for v3.0, only the location of the files differs.
 
 If you have a dataset in another format, please convert it to the LeRobot v2 format satisfying the following requirements.
 
