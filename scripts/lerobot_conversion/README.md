@@ -1,5 +1,9 @@
 # Converting from LeRobot v3 to v2
 
+GR00T reads LeRobot v3.0 datasets directly (add `meta/modality.json`, see the
+[data preparation guide](../../getting_started/data_preparation.md)), so this
+conversion is optional. Use it when another tool needs the v2 layout.
+
 ## Setup
 
 ### 1. Create and Activate Virtual Environment

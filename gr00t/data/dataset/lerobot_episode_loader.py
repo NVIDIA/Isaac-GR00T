@@ -19,6 +19,8 @@
 LeRobot Dataset Loader
 
 A simplified, clean implementation for loading LeRobot datasets with video support.
+Both the LeRobot v2.x layout (one parquet and one video per episode) and the LeRobot v3.0
+layout (many episodes per file, see ``lerobot_v3.py``) are read in place.
 This module provides the core functionality for loading episodes from LeRobot format datasets,
 handling metadata parsing, video decoding, and data preprocessing for VLA training.
 
@@ -43,6 +45,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from gr00t.data.dataset import lerobot_v3
 from gr00t.data.types import ModalityConfig
 from gr00t.utils.initial_actions import INITIAL_ACTIONS_FILENAME, load_initial_actions
 from gr00t.utils.video_utils import get_frames_by_indices
@@ -87,7 +90,8 @@ class LeRobotEpisodeLoader:
     (video, state, action, language) while maintaining compatibility with the VLA training pipeline.
 
     Key responsibilities:
-    - Parse LeRobot metadata files (info.json, episodes.jsonl, etc.)
+    - Parse LeRobot metadata files (info.json, episodes.jsonl, etc.; v3.0: meta/episodes/
+      and tasks.parquet)
     - Load and decode video data using configurable backends
     - Extract and process multi-modal data according to modality configurations
     - Provide dataset statistics for normalization
@@ -149,7 +153,8 @@ class LeRobotEpisodeLoader:
         Parses the standard LeRobot metadata structure:
         - info.json: Dataset configuration and file patterns
         - episodes.jsonl: Per-episode metadata (length, timestamps, etc.)
-        - tasks.jsonl: Task descriptions and mappings
+          (v3.0: meta/episodes/chunk-*/file-*.parquet, which also locates each episode)
+        - tasks.jsonl: Task descriptions and mappings (v3.0: tasks.parquet)
         - modality.json: Modality structure and data layout
         - stats.json: Dataset statistics for normalization
         """
@@ -159,17 +164,22 @@ class LeRobotEpisodeLoader:
         info_path = meta_dir / LEROBOT_INFO_FILENAME
         with open(info_path, "r") as f:
             self.info_meta = json.load(f)
+        self.is_lerobot_v3 = lerobot_v3.is_lerobot_v3(self.info_meta)
 
-        # Load episode metadata (one episode per line)
-        episodes_path = meta_dir / LEROBOT_EPISODES_FILENAME
-        with open(episodes_path, "r") as f:
-            self.episodes_metadata = [json.loads(line) for line in f]
+        if self.is_lerobot_v3:
+            self.episodes_metadata = lerobot_v3.load_episodes(meta_dir)
+            self.tasks_map = lerobot_v3.load_tasks(meta_dir)
+        else:
+            # Load episode metadata (one episode per line)
+            episodes_path = meta_dir / LEROBOT_EPISODES_FILENAME
+            with open(episodes_path, "r") as f:
+                self.episodes_metadata = [json.loads(line) for line in f]
 
-        # Load task descriptions and create mapping
-        tasks_path = meta_dir / LEROBOT_TASKS_FILENAME
-        with open(tasks_path, "r") as f:
-            tasks_data = [json.loads(line) for line in f]
-            self.tasks_map = {task["task_index"]: task["task"] for task in tasks_data}
+            # Load task descriptions and create mapping
+            tasks_path = meta_dir / LEROBOT_TASKS_FILENAME
+            with open(tasks_path, "r") as f:
+                tasks_data = [json.loads(line) for line in f]
+                self.tasks_map = {task["task_index"]: task["task"] for task in tasks_data}
 
         # Load modality structure information
         modality_path = meta_dir / LEROBOT_MODALITY_FILENAME
@@ -344,28 +354,38 @@ class LeRobotEpisodeLoader:
 
         return joint_data
 
-    def _load_parquet_data(self, episode_index: int) -> pd.DataFrame:
-        """
-        Load and process parquet data for a specific episode.
+    def _read_episode_parquet(self, episode_meta: dict) -> pd.DataFrame:
+        """Read the raw parquet rows of one episode."""
+        if self.is_lerobot_v3:
+            parquet_path = self.dataset_path / lerobot_v3.data_file(
+                self.data_path_pattern, episode_meta
+            )
+            return lerobot_v3.read_episode_rows(parquet_path, episode_meta)
 
-        Handles the complete data loading pipeline:
-        1. Load raw parquet file based on chunking structure
-        2. Process language annotations (convert task indices to strings)
-        3. Extract state and action joint groups
-
-        Args:
-            episode_index: Index of the episode to load
-
-        Returns:
-            Processed DataFrame with all modality data
-        """
-        # Load raw parquet data using chunking pattern
+        episode_index = episode_meta["episode_index"]
         chunk_idx = episode_index // self.chunk_size
         parquet_filename = self.data_path_pattern.format(
             episode_chunk=chunk_idx, episode_index=episode_index
         )
-        parquet_path = self.dataset_path / parquet_filename
-        original_df = pd.read_parquet(parquet_path)
+        return pd.read_parquet(self.dataset_path / parquet_filename)
+
+    def _load_parquet_data(self, episode_meta: dict) -> pd.DataFrame:
+        """
+        Load and process parquet data for a specific episode.
+
+        Handles the complete data loading pipeline:
+        1. Load the episode's raw parquet rows (v2.x: its own file; v3.0: its slice of a
+           shared file)
+        2. Process language annotations (convert task indices to strings)
+        3. Extract state and action joint groups
+
+        Args:
+            episode_meta: Metadata of the episode to load (one entry of episodes_metadata)
+
+        Returns:
+            Processed DataFrame with all modality data
+        """
+        original_df = self._read_episode_parquet(episode_meta)
         loaded_df = pd.DataFrame()
 
         # Process language annotations (convert task indices to task strings)
@@ -398,7 +418,29 @@ class LeRobotEpisodeLoader:
 
         return loaded_df
 
-    def _load_video_data(self, episode_index: int, indices: np.ndarray) -> dict[str, np.ndarray]:
+    def _video_file_and_first_frame(
+        self, episode_meta: dict, original_key: str
+    ) -> tuple[Path, int]:
+        """Return the video holding an episode's frames for one camera, and its first frame.
+
+        v2.x keeps one video per episode, so the episode starts at frame 0. v3.0 videos hold
+        several episodes back to back, so the episode starts at its offset in the file.
+        """
+        if self.is_lerobot_v3:
+            video_filename, first_frame = lerobot_v3.video_file_and_first_frame(
+                self.video_path_pattern, episode_meta, original_key, self.fps
+            )
+            return self.dataset_path / video_filename, first_frame
+
+        episode_index = episode_meta["episode_index"]
+        video_filename = self.video_path_pattern.format(
+            episode_chunk=episode_index // self.chunk_size,
+            video_key=original_key,
+            episode_index=episode_index,
+        )
+        return self.dataset_path / video_filename, 0
+
+    def _load_video_data(self, episode_meta: dict, indices: np.ndarray) -> dict[str, np.ndarray]:
         """
         Load video data for all configured camera views at specified indices.
 
@@ -406,8 +448,8 @@ class LeRobotEpisodeLoader:
         needed for the episode, supporting multiple camera views simultaneously.
 
         Args:
-            episode_index: Index of the episode to load videos for
-            indices: Array of indices to extract frames at
+            episode_meta: Metadata of the episode to load videos for
+            indices: Array of episode-relative indices to extract frames at
 
         Returns:
             Dictionary mapping camera view names to arrays of decoded frames
@@ -417,7 +459,6 @@ class LeRobotEpisodeLoader:
         if not self.video_path_pattern or "video" not in self.modality_configs:
             return video_data
 
-        chunk_idx = episode_index // self.chunk_size
         image_keys = self.modality_configs["video"].modality_keys
 
         for image_key in image_keys:
@@ -431,18 +472,12 @@ class LeRobotEpisodeLoader:
                 f"Original key {original_key} not found in feature config"
             )
 
-            # Construct video file path using pattern
-            video_filename = self.video_path_pattern.format(
-                episode_chunk=chunk_idx,
-                video_key=original_key,
-                episode_index=episode_index,
-            )
-            video_path = self.dataset_path / video_filename
+            video_path, first_frame = self._video_file_and_first_frame(episode_meta, original_key)
 
-            # Decode video frames at specified timestamps
+            # Decode video frames at the requested episode frames
             video_data[image_key] = get_frames_by_indices(
                 str(video_path),
-                indices,
+                np.asarray(indices) + first_frame,
                 decoder_kwargs=self.decoder_kwargs or {},
             )
 
@@ -601,7 +636,7 @@ class LeRobotEpisodeLoader:
         nominal_length = episode_meta["length"]
 
         # Load and parse the parquet data
-        df = self._load_parquet_data(episode_id)
+        df = self._load_parquet_data(episode_meta)
 
         if "language" in self.modality_configs:
             lang_key = self.modality_configs["language"].modality_keys[0]
@@ -616,14 +651,14 @@ class LeRobotEpisodeLoader:
         # Load synchronized video data
         frame_indices = None
         if select_frames is None:
-            video_data = self._load_video_data(episode_id, np.arange(actual_length))
+            video_data = self._load_video_data(episode_meta, np.arange(actual_length))
         else:
             frame_indices = np.unique(np.asarray(select_frames(actual_length), dtype=np.int64))
             if len(frame_indices) and (frame_indices[0] < 0 or frame_indices[-1] >= actual_length):
                 raise IndexError(
                     f"frame_indices out of range [0, {actual_length}) for episode {episode_id}"
                 )
-            video_data = self._load_video_data(episode_id, frame_indices)
+            video_data = self._load_video_data(episode_meta, frame_indices)
 
         # Add video frames to dataframe as PIL Images
         for key in video_data.keys():
