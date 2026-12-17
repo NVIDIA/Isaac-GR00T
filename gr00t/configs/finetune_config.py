@@ -15,6 +15,7 @@
 
 # Finetune config used for single node post-training.
 from dataclasses import dataclass
+from typing import Literal
 import warnings
 
 
@@ -77,6 +78,27 @@ class FinetuneConfig:
     it for runs whose checkpoints will also be served with it on.
     Such checkpoints have to be served with the PyTorch action head: the TensorRT paths refuse
     them because the engines cannot reproduce the masking.
+    """
+
+    # --- LoRA ---
+    lora_rank: int = 0
+    """
+    Rank of the LoRA adapters. 0 (default) disables LoRA. When set, adapters are added to
+    every linear layer of ``lora_targets``; those layers then train only through their
+    adapters, and every other parameter follows the ``tune_*`` flags above. Checkpoints are
+    saved with the adapters merged, so they deploy like any other checkpoint.
+    """
+
+    lora_alpha: int = 16
+    """LoRA scaling numerator: the adapter update is scaled by ``lora_alpha / lora_rank``."""
+
+    lora_dropout: float = 0.1
+    """Dropout applied to the input of the LoRA adapters during training."""
+
+    lora_targets: tuple[Literal["action_head", "llm", "visual"], ...] = ("action_head",)
+    """
+    Modules whose linear layers get LoRA adapters: "action_head" (the DiT), "llm" (the
+    language model layers the backbone keeps) and/or "visual" (the vision encoder).
     """
 
     # --- Data Augmentation ---
@@ -236,6 +258,10 @@ class FinetuneConfig:
     shuffle buffer."""
 
     def __post_init__(self) -> None:
+        if self.lora_rank < 0:
+            raise ValueError(f"lora_rank must be >= 0 (0 disables LoRA), got {self.lora_rank}")
+        if self.lora_rank > 0 and not self.lora_targets:
+            raise ValueError("lora_targets must name at least one module when lora_rank > 0")
         if self.data_loader not in ("stock", "fast"):
             raise ValueError(f"data_loader must be 'stock' or 'fast', got {self.data_loader!r}")
         if self.gradient_accumulation_steps < 1:

@@ -99,6 +99,13 @@ class TrainingConfig:
     transformers_cache_dir: str | None = None
     transformers_access_token: str | None = None  # Access token for HuggingFace Hub
 
+    # LoRA (0 disables it). Adapters go into every nn.Linear of the ``lora_targets``
+    # (see the model pipeline for the names); checkpoints are saved with them merged.
+    lora_rank: int = 0
+    lora_alpha: int = 16
+    lora_dropout: float = 0.1
+    lora_targets: list[str] = field(default_factory=lambda: ["action_head"])
+
     # DDP
     use_ddp: bool = False
     ddp_bucket_cap_mb: int = 100
@@ -149,6 +156,10 @@ class TrainingConfig:
         return global_batch * self.gradient_accumulation_steps
 
     def __post_init__(self) -> None:
+        if self.lora_rank < 0:
+            raise ValueError(f"lora_rank must be >= 0 (0 disables LoRA), got {self.lora_rank}")
+        if self.lora_rank > 0 and not self.lora_targets:
+            raise ValueError("lora_targets must name at least one module when lora_rank > 0")
         if self.gradient_accumulation_steps < 1:
             raise ValueError(
                 f"gradient_accumulation_steps must be >= 1, got {self.gradient_accumulation_steps}"

@@ -27,6 +27,7 @@ from gr00t.data.dataset.factory import DatasetFactory
 from gr00t.model.base.model_pipeline import ModelPipeline
 from gr00t.model.gr00t_n1d7.gr00t_n1d7 import Gr00tN1d7
 from gr00t.model.gr00t_n1d7.processing_gr00t_n1d7 import Gr00tN1d7Processor
+from gr00t.model.lora import apply_lora
 from gr00t.model.registry import register_model
 from gr00t.utils.dist_utils import run_or_wait_on_rank0
 
@@ -60,6 +61,33 @@ def require_strict_vl_padding_mask(requested, action_head):
             "left padding shifts the absolute positions of the real VL tokens, so masking "
             "the padding cannot make them padding-independent."
         )
+
+
+# ``TrainingConfig.lora_targets`` names -> the modules whose nn.Linear layers get adapters.
+LORA_TARGET_MODULES = {
+    "action_head": "action_head.model",  # the DiT
+    "llm": "backbone.model.model.language_model",
+    "visual": "backbone.model.model.visual",
+}
+
+
+def apply_lora_from_config(model, training_config) -> None:
+    """Inject the LoRA adapters ``training_config`` asks for (no-op when lora_rank is 0)."""
+    if training_config.lora_rank == 0:
+        return
+    unknown = [t for t in training_config.lora_targets if t not in LORA_TARGET_MODULES]
+    if unknown or not training_config.lora_targets:
+        raise ValueError(
+            f"lora_targets must be a non-empty subset of {sorted(LORA_TARGET_MODULES)}, "
+            f"got {training_config.lora_targets}"
+        )
+    apply_lora(
+        model,
+        prefixes=[LORA_TARGET_MODULES[t] for t in training_config.lora_targets],
+        rank=training_config.lora_rank,
+        alpha=training_config.lora_alpha,
+        dropout=training_config.lora_dropout,
+    )
 
 
 class Gr00tN1d7Pipeline(ModelPipeline):
@@ -161,6 +189,7 @@ class Gr00tN1d7Pipeline(ModelPipeline):
             if is_rank0:
                 with open(self.save_cfg_dir / "final_model_config.json", "w") as f:
                     f.write(model.config.to_filtered_json())
+        apply_lora_from_config(model, self.config.training)
         # Print parameter statistics
         total_params = sum(p.numel() for p in model.parameters())
         trainable_params = sum(p.numel() for p in model.parameters() if p.requires_grad)

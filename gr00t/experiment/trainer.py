@@ -39,6 +39,14 @@ import torch
 from transformers.trainer import TRAINER_STATE_NAME, Trainer, TrainerState, get_last_checkpoint
 from transformers.trainer_callback import TrainerCallback
 
+from gr00t.model.lora import (
+    has_lora,
+    load_lora_checkpoint,
+    lora_config_of,
+    merged_state_dict,
+    save_lora_adapters,
+)
+
 
 class ProfCallback(TrainerCallback):
     def __init__(self, prof):
@@ -246,6 +254,32 @@ class Gr00tTrainer(Trainer):
             )
 
         return super().train(resume_from_checkpoint=latest_checkpoint, **kwargs)
+
+    # ------------------------------------------------------------------
+    # LoRA: save merged (deployable) weights, resume with the adapters
+    # ------------------------------------------------------------------
+
+    def _save(self, output_dir: Optional[str] = None, state_dict=None):
+        """Save a LoRA model with its adapters merged, plus the adapters themselves.
+
+        The merged weights have the keys of the model without LoRA, so every checkpoint
+        (including the final one) loads with ``Gr00tPolicy`` and the exporters as is.
+        """
+        if not has_lora(self.model):
+            return super()._save(output_dir, state_dict=state_dict)
+        output_dir = output_dir if output_dir is not None else self.args.output_dir
+        if state_dict is None:
+            state_dict = self.model.state_dict()
+        super()._save(output_dir, state_dict=merged_state_dict(self.model, state_dict))
+        save_lora_adapters(state_dict, output_dir, lora_config_of(self.model))
+
+    def _load_from_checkpoint(self, resume_from_checkpoint, model=None):
+        # HF calls this to resume without DeepSpeed/FSDP; DeepSpeed restores the unmerged
+        # module state from its own checkpoint files.
+        if not has_lora(self.model):
+            return super()._load_from_checkpoint(resume_from_checkpoint, model=model)
+        logging.info(f"Loading LoRA checkpoint from {resume_from_checkpoint}")
+        load_lora_checkpoint(model if model is not None else self.model, resume_from_checkpoint)
 
     # ------------------------------------------------------------------
     # Loss / accuracy computation override
