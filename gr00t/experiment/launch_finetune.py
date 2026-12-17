@@ -119,6 +119,10 @@ if __name__ == "__main__":
     config.training.weight_decay = ft_config.weight_decay
     config.training.warmup_ratio = ft_config.warmup_ratio
     config.training.wandb_project = ft_config.wandb_project
+    config.training.lora_rank = ft_config.lora_rank
+    config.training.lora_alpha = ft_config.lora_alpha
+    config.training.lora_dropout = ft_config.lora_dropout
+    config.training.lora_targets = list(ft_config.lora_targets)
 
     config.data.shard_size = ft_config.shard_size
     config.data.episode_sampling_rate = ft_config.episode_sampling_rate

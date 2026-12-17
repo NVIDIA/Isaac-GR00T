@@ -126,6 +126,25 @@ CUDA_VISIBLE_DEVICES=0 uv run python \
 
 > **Note:** Validation during fine-tuning is disabled by default (`eval_strategy="no"` in the training config). To enable periodic validation, pass `--eval-strategy steps --eval-steps 500` (runs validation every 500 steps) or `--eval-strategy epoch` (runs validation every epoch). You can also adjust `--eval-batch-size` (default: 2).
 
+### LoRA Fine-tuning
+
+To fine-tune with less GPU memory, add LoRA adapters with `--lora-rank` (0, the default, keeps full fine-tuning). The adapters go into every linear layer of the modules named by `--lora-targets`; those layers then train only through their adapters, while everything else still follows the `--tune-*` flags (the embodiment-specific state/action encoders and decoder keep training by default). For example, append to the command above:
+
+```text
+    --lora-rank 16 --lora-alpha 32 --lora-targets action_head
+```
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `--lora-rank` | `0` | Adapter rank; `0` disables LoRA |
+| `--lora-alpha` | `16` | Adapter scale numerator (updates are scaled by `lora_alpha / lora_rank`) |
+| `--lora-dropout` | `0.1` | Dropout on the adapter inputs during training |
+| `--lora-targets` | `action_head` | Any of `action_head` (the DiT), `llm` (the language model layers the backbone keeps), `visual` (the vision encoder) |
+
+With `action_head`, the DiT's ~550M weights stay frozen and only the adapters get optimizer state. Adding `llm` (or `visual`) adapts the otherwise frozen backbone without the memory cost of `--tune-llm`.
+
+Checkpoints are saved with the adapters merged into the weights, so they load and deploy exactly like full fine-tuning checkpoints (open-loop evaluation, the policy server, ONNX/TensorRT export). Each checkpoint also keeps the unmerged adapters in `lora_adapters.safetensors`, which `--resume-from-checkpoint` uses to continue a LoRA run.
+
 ## Step 4: Open Loop Evaluation
 
 After finetuning, evaluate the model's performance using open loop evaluation:
