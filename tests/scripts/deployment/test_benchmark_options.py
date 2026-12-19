@@ -21,6 +21,7 @@ from gr00t.deployment.benchmark_options import (
     require_matching_denoising_steps,
     resolve_compile_target,
     resolve_denoising_override,
+    resolve_parity_validation,
 )
 
 
@@ -78,3 +79,21 @@ class TestBenchmarkOptions(unittest.TestCase):
             require_matching_denoising_steps(3, compiled.num_inference_timesteps)
         require_matching_denoising_steps(3, configure_denoising_steps(compiled, steps))
         self.assertEqual(compiled.num_inference_timesteps, 3)
+
+    def test_experimental_targets_cannot_bypass_parity(self):
+        for target in ("dit_plus_io", "action_head"):
+            with self.subTest(target=target), self.assertRaisesRegex(ValueError, "explicit"):
+                resolve_parity_validation(
+                    {"GR00T_PARITY": "1"}, target=target, atol=None, rtol=None
+                )
+        self.assertTrue(resolve_parity_validation({}, target="action_head", atol=0, rtol=0))
+        self.assertFalse(resolve_parity_validation({}, target="dit", atol=None, rtol=None))
+        self.assertTrue(
+            resolve_parity_validation({"GR00T_PARITY": "1"}, target="dit", atol=None, rtol=None)
+        )
+        self.assertFalse(resolve_parity_validation({}, target=None, atol=float("nan"), rtol=None))
+
+    def test_invalid_parity_tolerances_cannot_start_a_benchmark(self):
+        for atol, rtol in ((0, None), (None, 0), (float("nan"), 0), (0, float("inf")), (-1, 0)):
+            with self.subTest(atol=atol, rtol=rtol), self.assertRaises(ValueError):
+                resolve_parity_validation({}, target="dit", atol=atol, rtol=rtol)

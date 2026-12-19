@@ -69,6 +69,7 @@ from gr00t.deployment.benchmark_options import (
     require_matching_denoising_steps,
     resolve_compile_target,
     resolve_denoising_override,
+    resolve_parity_validation,
 )
 from gr00t.deployment.modes import BenchmarkMode
 from gr00t.policy.gr00t_policy import Gr00tPolicy
@@ -410,35 +411,82 @@ def benchmark_backend(policy, observation, num_iterations, warmup, flat_e2e, pro
     return components
 
 
+def configure_compilation(action_head, target):
+    if target == "action_head":
+        compiled = torch.compile(action_head.get_action_with_features, mode="max-autotune")
+        horizon, action_dim = action_head.config.action_horizon, action_head.action_dim
+
+        def run_with_noise(*, backbone_features, initial_noise=None, **kwargs):
+            # Supply noise from outside the compiled graph in both timing and parity.
+            if initial_noise is None:
+                initial_noise = torch.randn(
+                    (backbone_features.shape[0], horizon, action_dim),
+                    dtype=backbone_features.dtype,
+                    device=backbone_features.device,
+                )
+            return compiled(
+                backbone_features=backbone_features, initial_noise=initial_noise, **kwargs
+            )
+
+        action_head.get_action_with_features = run_with_noise
+    else:
+        action_head.model.forward = torch.compile(action_head.model.forward, mode="max-autotune")
+        if target == "dit_plus_io":
+            for layer in (action_head.action_encoder, action_head.action_decoder):
+                layer.forward = torch.compile(layer.forward, mode="max-autotune")
+
+
 @torch.inference_mode()
-def compare_compiled_action_head(
-    eager_action_head, compiled_action_head, backbone_outputs, action_inputs, seed: int
-) -> dict[str, float | int | bool]:
-    """Compare eager and compiled DiT outputs from the same backbone features."""
-    torch.manual_seed(seed)
-    eager_output = eager_action_head.get_action(backbone_outputs, action_inputs)["action_pred"]
-    torch.cuda.synchronize()
+def run_action_head_parity_sample(policy, observation, seed, noise_cpu=None):
+    inputs = prepare_model_inputs(policy, observation)
+    backbone_inputs, action_inputs = policy.model.prepare_input(inputs)
+    backbone_output = policy.model.backbone(backbone_inputs)
+    head = policy.model.action_head
+    features = head._encode_features(backbone_output, action_inputs)
+    embeds = features.backbone_features
+    if noise_cpu is None:
+        # Private generator: the parity sample must not change subsequent timing's RNG state.
+        generator = torch.Generator(device=embeds.device).manual_seed(seed)
+        noise = torch.randn(
+            (embeds.shape[0], head.config.action_horizon, head.action_dim),
+            dtype=embeds.dtype,
+            device=embeds.device,
+            generator=generator,
+        )
+    else:
+        noise = noise_cpu.to(device=embeds.device)
+    output = head.get_action_with_features(
+        backbone_features=embeds,
+        state_features=features.state_features,
+        embodiment_id=action_inputs.embodiment_id,
+        backbone_output=backbone_output,
+        action_input=action_inputs,
+        initial_noise=noise,
+    )["action_pred"]
+    return noise.detach().cpu(), output.detach().cpu()
 
-    torch.manual_seed(seed)
-    compiled_output = compiled_action_head.get_action(backbone_outputs, action_inputs)[
-        "action_pred"
-    ]
-    torch.cuda.synchronize()
 
-    eager_float = eager_output.float()
-    compiled_float = compiled_output.float()
-    delta = (compiled_float - eager_float).abs()
-    eager_flat = eager_float.reshape(-1)
-    compiled_flat = compiled_float.reshape(-1)
-    cosine = torch.dot(eager_flat, compiled_flat) / (
-        eager_flat.norm() * compiled_flat.norm()
-    ).clamp_min(1e-12)
+def compare_compiled_action_head(eager, compiled, *, atol, rtol):
+    if eager.shape != compiled.shape or eager.dtype != compiled.dtype or eager.numel() == 0:
+        raise RuntimeError("Parity requires equal, nonempty output shapes and equal dtypes.")
+    eager_values, compiled_values = eager.double(), compiled.double()
+    if not torch.isfinite(eager_values).all() or not torch.isfinite(compiled_values).all():
+        raise RuntimeError("Parity requires finite eager and compiled outputs.")
+    delta = (compiled_values - eager_values).abs()
+    cosine = torch.nn.functional.cosine_similarity(
+        eager_values.flatten(), compiled_values.flatten(), dim=0
+    )
+    passed = None
+    if atol is not None and rtol is not None:
+        passed = bool((delta <= atol + rtol * eager_values.abs()).all().item())
     return {
-        "shape": list(eager_output.shape),
+        "shape": list(eager.shape),
         "max_abs_error": float(delta.max().item()),
         "mean_abs_error": float(delta.mean().item()),
         "cosine_similarity": float(cosine.item()),
-        "finite": bool(torch.isfinite(compiled_float).all().item()),
+        "atol": atol,
+        "rtol": rtol,
+        "passed": passed,
     }
 
 
@@ -494,6 +542,12 @@ class BenchmarkConfig:
     skip_compile: bool = False
     """Skip torch.compile benchmark (can take a while due to JIT compilation)."""
 
+    parity_atol: float | None = None
+    """Absolute tolerance against eager; required for experimental compile targets."""
+
+    parity_rtol: float | None = None
+    """Relative tolerance against eager; required for experimental compile targets."""
+
     batch_size: int = 1
     """Batch size for TRT inference. Must match the batch size used during ONNX export."""
 
@@ -518,6 +572,10 @@ def main(args: BenchmarkConfig | None = None):
 
     override_steps = resolve_denoising_override(
         os.environ, has_trt_engine=bool(args.trt_engine_path)
+    )
+
+    parity_enabled = resolve_parity_validation(
+        os.environ, target=compile_target, atol=args.parity_atol, rtol=args.parity_rtol
     )
 
     policy_trt = None
@@ -776,23 +834,16 @@ def main(args: BenchmarkConfig | None = None):
         print("(This may take a while due to JIT compilation on first run)")
         print("-" * 50)
 
-        parity_backbone_outputs = None
-        parity_action_inputs = None
-        parity_eager_action_head = None
-        if os.getenv("GR00T_PARITY", "0") == "1":
-            with torch.inference_mode():
-                parity_processed = prepare_model_inputs(policy, first_observation)
-                parity_backbone_inputs, parity_action_inputs = policy.model.prepare_input(
-                    parity_processed
-                )
-                parity_backbone_outputs = policy.model.backbone(parity_backbone_inputs)
-                parity_eager_action_head = policy.model.action_head
+        if parity_enabled:
+            parity_noise_cpu, parity_eager_cpu = run_action_head_parity_sample(
+                policy, first_observation, args.seed
+            )
 
         # Free the eager policy before loading the compiled instance to avoid
         # holding two full model copies in GPU memory simultaneously (OOM on Orin).
         del policy
-        torch.cuda.empty_cache()
         gc.collect()
+        torch.cuda.empty_cache()
 
         policy_compiled = Gr00tPolicy(
             model_path=args.model_path,
@@ -804,26 +855,17 @@ def main(args: BenchmarkConfig | None = None):
             policy_compiled.model.action_head, override_steps
         )
         require_matching_denoising_steps(denoising_steps, compiled_steps)
-        if compile_target == "action_head":
-            policy_compiled.model.action_head.get_action_with_features = torch.compile(
-                policy_compiled.model.action_head.get_action_with_features,
-                mode="max-autotune",
+        configure_compilation(policy_compiled.model.action_head, compile_target)
+        if parity_enabled:
+            _, parity_compiled_cpu = run_action_head_parity_sample(
+                policy_compiled, first_observation, args.seed, noise_cpu=parity_noise_cpu
             )
-        elif compile_target == "dit_plus_io":
-            action_head = policy_compiled.model.action_head
-            action_head.action_encoder.forward = torch.compile(
-                action_head.action_encoder.forward, mode="max-autotune"
+            parity = compare_compiled_action_head(
+                parity_eager_cpu, parity_compiled_cpu, atol=args.parity_atol, rtol=args.parity_rtol
             )
-            action_head.action_decoder.forward = torch.compile(
-                action_head.action_decoder.forward, mode="max-autotune"
-            )
-            action_head.model.forward = torch.compile(
-                action_head.model.forward, mode="max-autotune"
-            )
-        elif compile_target == "dit":
-            policy_compiled.model.action_head.model.forward = torch.compile(
-                policy_compiled.model.action_head.model.forward, mode="max-autotune"
-            )
+            print("  Action-head parity: " + json.dumps(parity, sort_keys=True))
+            if parity["passed"] is False:
+                raise RuntimeError(f"{compile_target} failed parity; no compiled timing reported.")
 
         # Compilation occurs during untimed warmup, with the same count as other modes.
         components = benchmark_backend(
@@ -846,17 +888,6 @@ def main(args: BenchmarkConfig | None = None):
         if not args.flat_e2e:
             print(f"  Action Head:     {np.median(components['action_head']):.0f} ms")
 
-        if os.getenv("GR00T_PARITY", "0") == "1":
-            parity = compare_compiled_action_head(
-                parity_eager_action_head,
-                policy_compiled.model.action_head,
-                parity_backbone_outputs,
-                parity_action_inputs,
-                args.seed,
-            )
-            results["torch.compile_parity"] = parity
-            print("  DiT parity:      " + json.dumps(parity, sort_keys=True))
-
     # ========================================
     # 3. TensorRT (if available)
     # ========================================
@@ -876,8 +907,8 @@ def main(args: BenchmarkConfig | None = None):
             del policy
         except NameError:
             pass
-        torch.cuda.empty_cache()
         gc.collect()
+        torch.cuda.empty_cache()
 
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         policy_trt = Gr00tPolicy(

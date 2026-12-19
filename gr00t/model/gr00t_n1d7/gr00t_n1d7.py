@@ -18,6 +18,12 @@ import logging
 import os
 from typing import Any, Tuple
 
+from gr00t.configs.model.gr00t_n1d7 import Gr00tN1d7Config
+from gr00t.model.modules.dit import AlternateVLDiT, DiT, SelfAttentionTransformer
+from gr00t.model.modules.embodiment_conditioned_mlp import (
+    CategorySpecificMLP,
+    MultiEmbodimentActionEncoder,
+)
 import torch
 from torch import nn
 from torch.distributions import Beta
@@ -25,13 +31,6 @@ import torch.nn.functional as F
 from transformers import AutoConfig, AutoModel, PreTrainedModel
 from transformers.feature_extraction_utils import BatchFeature
 import tree
-
-from gr00t.configs.model.gr00t_n1d7 import Gr00tN1d7Config
-from gr00t.model.modules.dit import AlternateVLDiT, DiT, SelfAttentionTransformer
-from gr00t.model.modules.embodiment_conditioned_mlp import (
-    CategorySpecificMLP,
-    MultiEmbodimentActionEncoder,
-)
 
 
 logger = logging.getLogger(__name__)
@@ -417,6 +416,8 @@ class Gr00tN1d7ActionHead(nn.Module):
         backbone_output: BatchFeature,
         action_input: BatchFeature,
         options: dict[str, Any] | None = None,
+        *,
+        initial_noise: torch.Tensor | None = None,
     ) -> BatchFeature:
         """
         Generate actions using the flow matching diffusion process.
@@ -426,17 +427,25 @@ class Gr00tN1d7ActionHead(nn.Module):
             state_features: [B, state_horizon, input_embedding_dim]
             embodiment_id: [B] (embodiment IDs)
             backbone_output: Output from the backbone model
+            initial_noise: Optional fixed noise for controlled parity comparisons.
         """
         vl_embeds = backbone_features
 
         # Set initial actions as the sampled noise.
         batch_size = vl_embeds.shape[0]
         device = vl_embeds.device
-        actions = torch.randn(
-            size=(batch_size, self.config.action_horizon, self.action_dim),
-            dtype=vl_embeds.dtype,
-            device=device,
-        )
+        noise_shape = (batch_size, self.config.action_horizon, self.action_dim)
+        if initial_noise is None:
+            actions = torch.randn(size=noise_shape, dtype=vl_embeds.dtype, device=device)
+        else:
+            if (
+                initial_noise.shape != noise_shape
+                or initial_noise.dtype != vl_embeds.dtype
+                or initial_noise.device != device
+            ):
+                raise ValueError("initial_noise must match the action shape, dtype, and device.")
+            # RTC can update actions in-place; don't mutate the caller's fixed noise.
+            actions = initial_noise.clone()
 
         dt = 1.0 / self.num_inference_timesteps
         vel_strength = torch.ones_like(actions)

@@ -16,6 +16,7 @@
 """Validate GR00T inference benchmark options without importing GPU dependencies."""
 
 from collections.abc import Mapping
+import math
 
 
 EXPERIMENTAL_TARGETS = frozenset({"dit_plus_io", "action_head"})
@@ -67,3 +68,19 @@ def require_matching_denoising_steps(expected: int, actual: int) -> None:
         raise ValueError(
             f"Cannot compare eager and compiled: denoising steps differ ({expected} vs {actual})."
         )
+
+
+def resolve_parity_validation(
+    env: Mapping[str, str], *, target: str | None, atol: float | None, rtol: float | None
+) -> bool:
+    if target is None:
+        return False
+    if (atol is None) != (rtol is None):
+        raise ValueError("Pass --parity-atol and --parity-rtol together.")
+    if target in EXPERIMENTAL_TARGETS and atol is None:
+        raise ValueError(f"{target} requires explicit --parity-atol and --parity-rtol.")
+    if atol is not None and rtol is not None:
+        if not all(math.isfinite(x) and x >= 0 for x in (atol, rtol)):
+            raise ValueError("Parity tolerances must be finite and nonnegative.")
+        return True
+    return env.get("GR00T_PARITY") == "1"
