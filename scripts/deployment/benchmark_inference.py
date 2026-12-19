@@ -64,6 +64,7 @@ from gr00t.data.dataset.lerobot_episode_loader import LeRobotEpisodeLoader
 from gr00t.data.dataset.sharded_single_step_dataset import extract_step_data
 from gr00t.data.embodiment_tags import EmbodimentTag
 from gr00t.data.types import MessageType, VLAStepData
+from gr00t.deployment.benchmark_options import resolve_compile_target
 from gr00t.deployment.modes import BenchmarkMode
 from gr00t.policy.gr00t_policy import Gr00tPolicy
 import numpy as np
@@ -505,6 +506,11 @@ def main(args: BenchmarkConfig | None = None):
     if args is None:
         args = tyro.cli(BenchmarkConfig)
 
+    marker = getattr(getattr(torch, "compiler", None), "cudagraph_mark_step_begin", None)
+    compile_target = resolve_compile_target(
+        os.environ, skip_compile=args.skip_compile, marker_available=callable(marker)
+    )
+
     policy_trt = None
     set_seed(args.seed)
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -762,7 +768,7 @@ def main(args: BenchmarkConfig | None = None):
     # ========================================
     # 2. torch.compile
     # ========================================
-    if not args.skip_compile:
+    if compile_target is not None:
         print("\n" + "-" * 50)
         print("Benchmarking torch.compile (mode='max-autotune')...")
         print("(This may take a while due to JIT compilation on first run)")
@@ -792,7 +798,6 @@ def main(args: BenchmarkConfig | None = None):
             device=device,
             strict=True,
         )
-        compile_target = os.getenv("GR00T_COMPILE_TARGET", "dit")
         if compile_target == "action_head":
             policy_compiled.model.action_head.get_action_with_features = torch.compile(
                 policy_compiled.model.action_head.get_action_with_features,
@@ -812,11 +817,6 @@ def main(args: BenchmarkConfig | None = None):
         elif compile_target == "dit":
             policy_compiled.model.action_head.model.forward = torch.compile(
                 policy_compiled.model.action_head.model.forward, mode="max-autotune"
-            )
-        else:
-            raise ValueError(
-                "GR00T_COMPILE_TARGET must be 'dit', 'dit_plus_io', or 'action_head', "
-                f"got {compile_target!r}"
             )
 
         # Compilation occurs during untimed warmup, with the same count as other modes.
