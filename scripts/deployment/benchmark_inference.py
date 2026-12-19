@@ -195,26 +195,8 @@ def prepare_model_inputs(policy, observation, return_states=False):
 
 
 def get_device_name():
-    """Get short device name for table."""
-    if torch.cuda.is_available():
-        name = torch.cuda.get_device_name(0)
-        # Shorten common names
-        if "H100" in name:
-            return "H100"
-        elif "A100" in name:
-            return "A100"
-        elif "RTX 5090" in name:
-            return "RTX 5090"
-        elif "RTX 4090" in name:
-            return "RTX 4090"
-        elif "RTX 3090" in name:
-            return "RTX 3090"
-        elif "Orin" in name:
-            return "Jetson Orin"
-        else:
-            # Return first meaningful part
-            return name.split()[1] if len(name.split()) > 1 else name
-    return "CPU"
+    """Use the full GPU name so reports distinguish variants such as 3090 and 3090 Ti."""
+    return torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU"
 
 
 def compute_e2e_from_components(components):
@@ -499,20 +481,22 @@ def report_backend(results, name, components, policy_steps, flat_e2e):
     components["policy_denoising_steps"] = policy_steps
     results[name] = components
     e2e_median = np.median(components["e2e"])
-    print(f"  E2E:             {e2e_median:.0f} ms ({1000 / e2e_median:.1f} Hz)")
+    metric = "Flat policy E2E" if flat_e2e else "Component sum (not flat E2E)"
+    print(f"  {metric}: {e2e_median:.0f} ms ({1000 / e2e_median:.1f} Hz)")
     if not flat_e2e:
         print(f"  Data Processing: {np.median(components['data_processing']):.0f} ms")
         print(f"  Backbone:        {np.median(components['backbone']):.0f} ms")
         print(f"  Action Head:     {np.median(components['action_head']):.0f} ms")
 
 
-def print_markdown_table(results, device_name):
+def print_markdown_table(results, device_name, *, flat_e2e):
     """Print results as a markdown table using median for robustness."""
     print("\n" + "=" * 100)
     print("MARKDOWN TABLE (copy/paste into README)")
     print("=" * 100)
     print("\nGR00T N1.7 Inference Timing:\n")
-    print("| Device | Mode | Policy denoising steps | E2E |")
+    metric = "Flat policy E2E" if flat_e2e else "Component sum (not flat E2E)"
+    print(f"| Device | Mode | Policy denoising steps | {metric} |")
     print("|--------|------|------------------------|-----|")
     for mode, data in results.items():
         if "e2e" not in data:
@@ -970,7 +954,7 @@ def main(args: BenchmarkConfig | None = None):
     # Print Summary Tables
     # ========================================
     if results and not operator_profile:
-        print_markdown_table(results, device_name)
+        print_markdown_table(results, device_name, flat_e2e=args.flat_e2e)
 
         # Detailed summary
         print("\n" + "=" * 100)
@@ -982,6 +966,7 @@ def main(args: BenchmarkConfig | None = None):
         print(f"Model: {args.model_path}")
         print(f"Action Horizon: {action_horizon}")
 
+        metric = "Flat policy E2E" if args.flat_e2e else "Component sum (not flat E2E)"
         for mode, data in results.items():
             if "e2e" not in data:
                 continue
@@ -989,7 +974,7 @@ def main(args: BenchmarkConfig | None = None):
             print(f"  Policy denoising steps: {data.get('policy_denoising_steps', 'not recorded')}")
             e2e = data["e2e"]
             print(
-                f"  E2E:             median={np.median(e2e):.1f} ms, mean={np.mean(e2e):.1f} ± {np.std(e2e):.1f} ms, "
+                f"  {metric}: median={np.median(e2e):.1f} ms, mean={np.mean(e2e):.1f} ± {np.std(e2e):.1f} ms, "
                 f"min={np.min(e2e):.1f}, max={np.max(e2e):.1f} ({1000 / np.median(e2e):.1f} Hz)"
             )
             if not args.flat_e2e:
