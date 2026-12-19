@@ -72,6 +72,7 @@ from gr00t.deployment.benchmark_options import (
     resolve_operator_profile,
     resolve_parity_validation,
 )
+from gr00t.deployment.benchmark_parity import compare_compiled_action_head
 from gr00t.deployment.modes import BenchmarkMode
 from gr00t.policy.gr00t_policy import Gr00tPolicy
 import numpy as np
@@ -473,30 +474,6 @@ def run_action_head_parity_sample(policy, observation, seed, noise_cpu=None):
     return noise.detach().cpu(), output.detach().cpu()
 
 
-def compare_compiled_action_head(eager, compiled, *, atol, rtol):
-    if eager.shape != compiled.shape or eager.dtype != compiled.dtype or eager.numel() == 0:
-        raise RuntimeError("Parity requires equal, nonempty output shapes and equal dtypes.")
-    eager_values, compiled_values = eager.double(), compiled.double()
-    if not torch.isfinite(eager_values).all() or not torch.isfinite(compiled_values).all():
-        raise RuntimeError("Parity requires finite eager and compiled outputs.")
-    delta = (compiled_values - eager_values).abs()
-    cosine = torch.nn.functional.cosine_similarity(
-        eager_values.flatten(), compiled_values.flatten(), dim=0
-    )
-    passed = None
-    if atol is not None and rtol is not None:
-        passed = bool((delta <= atol + rtol * eager_values.abs()).all().item())
-    return {
-        "shape": list(eager.shape),
-        "max_abs_error": float(delta.max().item()),
-        "mean_abs_error": float(delta.mean().item()),
-        "cosine_similarity": float(cosine.item()),
-        "atol": atol,
-        "rtol": rtol,
-        "passed": passed,
-    }
-
-
 def report_backend(results, name, components, policy_steps, flat_e2e):
     if components is None:
         return
@@ -888,7 +865,7 @@ def main(args: BenchmarkConfig | None = None):
             if parity["passed"] is False:
                 raise RuntimeError(f"{compile_target} failed parity; no compiled timing reported.")
 
-        # Compilation occurs during untimed warmup, with the same count as other modes.
+        # Warm up the timing path; trajectory timing can still encounter unseen guards.
         components = benchmark_backend(
             policy_compiled,
             observation,
