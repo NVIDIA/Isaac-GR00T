@@ -39,3 +39,31 @@ def resolve_compile_target(
                 f"{target} requires a callable torch.compiler.cudagraph_mark_step_begin."
             )
     return target
+
+
+def resolve_denoising_override(env: Mapping[str, str], *, has_trt_engine: bool) -> int | None:
+    raw = env.get("GR00T_DENOISING_STEPS")
+    if raw is None:
+        return None
+    try:
+        steps = int(raw)
+    except ValueError:
+        raise ValueError("GR00T_DENOISING_STEPS must be a positive integer.") from None
+    if steps < 1:
+        raise ValueError("GR00T_DENOISING_STEPS must be a positive integer.")
+    if has_trt_engine:
+        raise ValueError("GR00T_DENOISING_STEPS cannot be used with --trt-engine-path.")
+    return steps
+
+
+def configure_denoising_steps(action_head, override: int | None) -> int:
+    if override is not None:
+        action_head.num_inference_timesteps = override
+    return action_head.num_inference_timesteps
+
+
+def require_matching_denoising_steps(expected: int, actual: int) -> None:
+    if expected != actual:
+        raise ValueError(
+            f"Cannot compare eager and compiled: denoising steps differ ({expected} vs {actual})."
+        )

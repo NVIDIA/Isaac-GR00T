@@ -64,7 +64,12 @@ from gr00t.data.dataset.lerobot_episode_loader import LeRobotEpisodeLoader
 from gr00t.data.dataset.sharded_single_step_dataset import extract_step_data
 from gr00t.data.embodiment_tags import EmbodimentTag
 from gr00t.data.types import MessageType, VLAStepData
-from gr00t.deployment.benchmark_options import resolve_compile_target
+from gr00t.deployment.benchmark_options import (
+    configure_denoising_steps,
+    require_matching_denoising_steps,
+    resolve_compile_target,
+    resolve_denoising_override,
+)
 from gr00t.deployment.modes import BenchmarkMode
 from gr00t.policy.gr00t_policy import Gr00tPolicy
 import numpy as np
@@ -437,19 +442,19 @@ def compare_compiled_action_head(
     }
 
 
-def print_markdown_table(results, device_name, denoising_steps):
+def print_markdown_table(results, device_name):
     """Print results as a markdown table using median for robustness."""
     print("\n" + "=" * 100)
     print("MARKDOWN TABLE (copy/paste into README)")
     print("=" * 100)
-    print(f"\nGR00T N1.7 Inference Timing ({denoising_steps} denoising steps):\n")
-
-    print("| Device | Mode | E2E |")
-    print("|--------|------|-----|")
+    print("\nGR00T N1.7 Inference Timing:\n")
+    print("| Device | Mode | Policy denoising steps | E2E |")
+    print("|--------|------|------------------------|-----|")
     for mode, data in results.items():
         if "e2e" not in data:
             continue
-        print(f"| {device_name} | {mode} | {np.median(data['e2e']):.1f} ms |")
+        steps = data.get("policy_denoising_steps", "not recorded")
+        print(f"| {device_name} | {mode} | {steps} | {np.median(data['e2e']):.1f} ms |")
 
 
 @dataclass
@@ -511,6 +516,10 @@ def main(args: BenchmarkConfig | None = None):
         os.environ, skip_compile=args.skip_compile, marker_available=callable(marker)
     )
 
+    override_steps = resolve_denoising_override(
+        os.environ, has_trt_engine=bool(args.trt_engine_path)
+    )
+
     policy_trt = None
     set_seed(args.seed)
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -546,15 +555,7 @@ def main(args: BenchmarkConfig | None = None):
         strict=True,
     )
 
-    denoising_steps = policy.model.action_head.num_inference_timesteps
-    override_steps = os.getenv("GR00T_DENOISING_STEPS")
-    if override_steps is not None:
-        requested_steps = int(override_steps)
-        if requested_steps < 1:
-            raise ValueError("GR00T_DENOISING_STEPS must be positive")
-        policy.model.action_head.num_inference_timesteps = requested_steps
-        denoising_steps = requested_steps
-        print(f"Overriding denoising steps with GR00T_DENOISING_STEPS={requested_steps}")
+    denoising_steps = configure_denoising_steps(policy.model.action_head, override_steps)
     action_horizon = policy.model.action_head.action_horizon
     print(f"Action Horizon: {action_horizon}")
     print(f"Denoising Steps: {denoising_steps}")
@@ -754,6 +755,7 @@ def main(args: BenchmarkConfig | None = None):
         args.flat_e2e,
         shared_data_processing_times,
     )
+    components["policy_denoising_steps"] = denoising_steps
     results["PyTorch Eager"] = components
 
     e2e_median = np.median(components["e2e"])
@@ -798,6 +800,10 @@ def main(args: BenchmarkConfig | None = None):
             device=device,
             strict=True,
         )
+        compiled_steps = configure_denoising_steps(
+            policy_compiled.model.action_head, override_steps
+        )
+        require_matching_denoising_steps(denoising_steps, compiled_steps)
         if compile_target == "action_head":
             policy_compiled.model.action_head.get_action_with_features = torch.compile(
                 policy_compiled.model.action_head.get_action_with_features,
@@ -828,7 +834,8 @@ def main(args: BenchmarkConfig | None = None):
             args.flat_e2e,
             shared_data_processing_times,
         )
-        results["torch.compile"] = components
+        components["policy_denoising_steps"] = compiled_steps
+        results[f"torch.compile ({compile_target})"] = components
 
         e2e_median = np.median(components["e2e"])
         print(f"  E2E:             {e2e_median:.0f} ms ({1000 / e2e_median:.1f} Hz)")
@@ -895,6 +902,8 @@ def main(args: BenchmarkConfig | None = None):
             args.flat_e2e,
             shared_data_processing_times,
         )
+        # This is the policy setting, not a claim about the exported engine's steps.
+        components["policy_denoising_steps"] = policy_trt.model.action_head.num_inference_timesteps
         results[trt_label] = components
 
         e2e_median = np.median(components["e2e"])
@@ -920,7 +929,7 @@ def main(args: BenchmarkConfig | None = None):
     # ========================================
     # Print Summary Tables
     # ========================================
-    print_markdown_table(results, device_name, denoising_steps)
+    print_markdown_table(results, device_name)
 
     # Detailed summary
     print("\n" + "=" * 100)
@@ -929,12 +938,12 @@ def main(args: BenchmarkConfig | None = None):
     print(f"\nHardware: {torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU'}")
     print(f"Model: {args.model_path}")
     print(f"Action Horizon: {action_horizon}")
-    print(f"Denoising Steps: {denoising_steps}")
 
     for mode, data in results.items():
         if "e2e" not in data:
             continue
         print(f"\n{mode}:")
+        print(f"  Policy denoising steps: {data.get('policy_denoising_steps', 'not recorded')}")
         e2e = data["e2e"]
         print(
             f"  E2E:             median={np.median(e2e):.1f} ms, mean={np.mean(e2e):.1f} ± {np.std(e2e):.1f} ms, "
