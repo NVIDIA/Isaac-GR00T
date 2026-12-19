@@ -84,3 +84,10 @@ def resolve_parity_validation(
             raise ValueError("Parity tolerances must be finite and nonnegative.")
         return True
     return env.get("GR00T_PARITY") == "1"
+
+
+def resolve_operator_profile(env: Mapping[str, str], *, flat_e2e: bool) -> bool:
+    enabled = env.get("GR00T_TORCH_PROFILE") == "1"
+    if enabled and flat_e2e:
+        raise ValueError("GR00T_TORCH_PROFILE=1 requires component mode; omit --flat-e2e.")
+    return enabled

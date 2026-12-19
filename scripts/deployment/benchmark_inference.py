@@ -69,6 +69,7 @@ from gr00t.deployment.benchmark_options import (
     require_matching_denoising_steps,
     resolve_compile_target,
     resolve_denoising_override,
+    resolve_operator_profile,
     resolve_parity_validation,
 )
 from gr00t.deployment.modes import BenchmarkMode
@@ -402,7 +403,13 @@ def benchmark_policy_e2e(policy, observation, num_iterations=20, warmup=10):
     return {"e2e": np.array(samples)}
 
 
-def benchmark_backend(policy, observation, num_iterations, warmup, flat_e2e, processing):
+def benchmark_backend(
+    policy, observation, num_iterations, warmup, flat_e2e, processing, *, operator_profile=False
+):
+    if operator_profile:
+        # This pass emits operator tables, never latency samples.
+        benchmark_components(policy, observation, 1, warmup)
+        return None
     if flat_e2e:
         return benchmark_policy_e2e(policy, observation, num_iterations, warmup)
     components = benchmark_components(policy, observation, num_iterations, warmup)
@@ -488,6 +495,19 @@ def compare_compiled_action_head(eager, compiled, *, atol, rtol):
         "rtol": rtol,
         "passed": passed,
     }
+
+
+def report_backend(results, name, components, policy_steps, flat_e2e):
+    if components is None:
+        return
+    components["policy_denoising_steps"] = policy_steps
+    results[name] = components
+    e2e_median = np.median(components["e2e"])
+    print(f"  E2E:             {e2e_median:.0f} ms ({1000 / e2e_median:.1f} Hz)")
+    if not flat_e2e:
+        print(f"  Data Processing: {np.median(components['data_processing']):.0f} ms")
+        print(f"  Backbone:        {np.median(components['backbone']):.0f} ms")
+        print(f"  Action Head:     {np.median(components['action_head']):.0f} ms")
 
 
 def print_markdown_table(results, device_name):
@@ -578,6 +598,14 @@ def main(args: BenchmarkConfig | None = None):
         os.environ, target=compile_target, atol=args.parity_atol, rtol=args.parity_rtol
     )
 
+    operator_profile = resolve_operator_profile(os.environ, flat_e2e=args.flat_e2e)
+    if args.num_iterations < 1:
+        raise ValueError("--num-iterations must be positive.")
+    if operator_profile:
+        print("Operator trace only; no latency rows will be reported.")
+    elif args.use_trajectory:
+        print("Trajectory latency can include recompilation; it is not labeled steady-state.")
+
     policy_trt = None
     set_seed(args.seed)
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -654,6 +682,8 @@ def main(args: BenchmarkConfig | None = None):
                 # Stop if we can't extract more steps (e.g., due to video frame requirements)
                 break
 
+        if not observations:
+            raise ValueError("--use-trajectory did not yield any complete observations.")
         print(f"Loaded trajectory with {len(observations)} steps")
         observation = observations  # Pass list to benchmark functions
     else:
@@ -755,7 +785,7 @@ def main(args: BenchmarkConfig | None = None):
     results = {}
 
     shared_data_processing_times = None
-    if not args.flat_e2e:
+    if not args.flat_e2e and not operator_profile:
         # ========================================
         # 0. Benchmark Data Processing (shared across all modes)
         # ========================================
@@ -812,18 +842,9 @@ def main(args: BenchmarkConfig | None = None):
         effective_warmup,
         args.flat_e2e,
         shared_data_processing_times,
+        operator_profile=operator_profile,
     )
-    components["policy_denoising_steps"] = denoising_steps
-    results["PyTorch Eager"] = components
-
-    e2e_median = np.median(components["e2e"])
-    print(f"  E2E:             {e2e_median:.0f} ms ({1000 / e2e_median:.1f} Hz)")
-    if not args.flat_e2e:
-        print(f"  Data Processing: {np.median(components['data_processing']):.0f} ms")
-    if not args.flat_e2e:
-        print(f"  Backbone:        {np.median(components['backbone']):.0f} ms")
-    if not args.flat_e2e:
-        print(f"  Action Head:     {np.median(components['action_head']):.0f} ms")
+    report_backend(results, "PyTorch Eager", components, denoising_steps, args.flat_e2e)
 
     # ========================================
     # 2. torch.compile
@@ -875,18 +896,11 @@ def main(args: BenchmarkConfig | None = None):
             effective_warmup,
             args.flat_e2e,
             shared_data_processing_times,
+            operator_profile=operator_profile,
         )
-        components["policy_denoising_steps"] = compiled_steps
-        results[f"torch.compile ({compile_target})"] = components
-
-        e2e_median = np.median(components["e2e"])
-        print(f"  E2E:             {e2e_median:.0f} ms ({1000 / e2e_median:.1f} Hz)")
-        if not args.flat_e2e:
-            print(f"  Data Processing: {np.median(components['data_processing']):.0f} ms")
-        if not args.flat_e2e:
-            print(f"  Backbone:        {np.median(components['backbone']):.0f} ms")
-        if not args.flat_e2e:
-            print(f"  Action Head:     {np.median(components['action_head']):.0f} ms")
+        report_backend(
+            results, f"torch.compile ({compile_target})", components, compiled_steps, args.flat_e2e
+        )
 
     # ========================================
     # 3. TensorRT (if available)
@@ -932,19 +946,16 @@ def main(args: BenchmarkConfig | None = None):
             trt_warmup,
             args.flat_e2e,
             shared_data_processing_times,
+            operator_profile=operator_profile,
         )
         # This is the policy setting, not a claim about the exported engine's steps.
-        components["policy_denoising_steps"] = policy_trt.model.action_head.num_inference_timesteps
-        results[trt_label] = components
-
-        e2e_median = np.median(components["e2e"])
-        print(f"  E2E:             {e2e_median:.0f} ms ({1000 / e2e_median:.1f} Hz)")
-        if not args.flat_e2e:
-            print(f"  Data Processing: {np.median(components['data_processing']):.0f} ms")
-        if not args.flat_e2e:
-            print(f"  Backbone:        {np.median(components['backbone']):.0f} ms")
-        if not args.flat_e2e:
-            print(f"  Action Head:     {np.median(components['action_head']):.0f} ms")
+        report_backend(
+            results,
+            trt_label,
+            components,
+            policy_trt.model.action_head.num_inference_timesteps,
+            args.flat_e2e,
+        )
     elif args.trt_engine_path:
         print(f"\nTensorRT engine not found: {args.trt_engine_path}")
         print("To build engines for full pipeline, run:")
@@ -960,34 +971,38 @@ def main(args: BenchmarkConfig | None = None):
     # ========================================
     # Print Summary Tables
     # ========================================
-    print_markdown_table(results, device_name)
+    if results and not operator_profile:
+        print_markdown_table(results, device_name)
 
-    # Detailed summary
-    print("\n" + "=" * 100)
-    print("DETAILED SUMMARY")
-    print("=" * 100)
-    print(f"\nHardware: {torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU'}")
-    print(f"Model: {args.model_path}")
-    print(f"Action Horizon: {action_horizon}")
-
-    for mode, data in results.items():
-        if "e2e" not in data:
-            continue
-        print(f"\n{mode}:")
-        print(f"  Policy denoising steps: {data.get('policy_denoising_steps', 'not recorded')}")
-        e2e = data["e2e"]
+        # Detailed summary
+        print("\n" + "=" * 100)
+        print("DETAILED SUMMARY")
+        print("=" * 100)
         print(
-            f"  E2E:             median={np.median(e2e):.1f} ms, mean={np.mean(e2e):.1f} ± {np.std(e2e):.1f} ms, "
-            f"min={np.min(e2e):.1f}, max={np.max(e2e):.1f} ({1000 / np.median(e2e):.1f} Hz)"
+            f"\nHardware: {torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU'}"
         )
-        if not args.flat_e2e:
-            print(f"  Data Processing: {np.median(data['data_processing']):.2f} ms (median)")
-        if not args.flat_e2e:
-            print(f"  Backbone:        {np.median(data['backbone']):.2f} ms (median)")
-        if not args.flat_e2e:
-            print(f"  Action Head:     {np.median(data['action_head']):.2f} ms (median)")
+        print(f"Model: {args.model_path}")
+        print(f"Action Horizon: {action_horizon}")
 
-    print("\n" + "=" * 100)
+        for mode, data in results.items():
+            if "e2e" not in data:
+                continue
+            print(f"\n{mode}:")
+            print(f"  Policy denoising steps: {data.get('policy_denoising_steps', 'not recorded')}")
+            e2e = data["e2e"]
+            print(
+                f"  E2E:             median={np.median(e2e):.1f} ms, mean={np.mean(e2e):.1f} ± {np.std(e2e):.1f} ms, "
+                f"min={np.min(e2e):.1f}, max={np.max(e2e):.1f} ({1000 / np.median(e2e):.1f} Hz)"
+            )
+            if not args.flat_e2e:
+                print(f"  Data Processing: {np.median(data['data_processing']):.2f} ms (median)")
+            if not args.flat_e2e:
+                print(f"  Backbone:        {np.median(data['backbone']):.2f} ms (median)")
+            if not args.flat_e2e:
+                print(f"  Action Head:     {np.median(data['action_head']):.2f} ms (median)")
+
+        print("\n" + "=" * 100)
+
     if policy_trt is not None:
         from trt.trt_model_forward import close_tensorrt_engines
 

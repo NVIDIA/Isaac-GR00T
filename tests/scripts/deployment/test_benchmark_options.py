@@ -21,6 +21,7 @@ from gr00t.deployment.benchmark_options import (
     require_matching_denoising_steps,
     resolve_compile_target,
     resolve_denoising_override,
+    resolve_operator_profile,
     resolve_parity_validation,
 )
 
@@ -97,3 +98,9 @@ class TestBenchmarkOptions(unittest.TestCase):
         for atol, rtol in ((0, None), (None, 0), (float("nan"), 0), (0, float("inf")), (-1, 0)):
             with self.subTest(atol=atol, rtol=rtol), self.assertRaises(ValueError):
                 resolve_parity_validation({}, target="dit", atol=atol, rtol=rtol)
+
+    def test_flat_e2e_and_operator_profiling_are_mutually_exclusive(self):
+        with self.assertRaisesRegex(ValueError, "omit --flat-e2e"):
+            resolve_operator_profile({"GR00T_TORCH_PROFILE": "1"}, flat_e2e=True)
+        self.assertTrue(resolve_operator_profile({"GR00T_TORCH_PROFILE": "1"}, flat_e2e=False))
+        self.assertFalse(resolve_operator_profile({}, flat_e2e=True))
