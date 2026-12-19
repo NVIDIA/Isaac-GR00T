@@ -269,7 +269,7 @@ def benchmark_data_processing(policy, observation, num_iterations=20, warmup=10)
     return np.array(times) * 1000
 
 
-def benchmark_components(policy, observation, num_iterations=20, warmup=3):
+def benchmark_components(policy, observation, num_iterations=20, warmup=3, *, after_warmup=None):
     """
     Benchmark component-wise timing.
     Returns dict with times for: backbone, action_head
@@ -292,9 +292,6 @@ def benchmark_components(policy, observation, num_iterations=20, warmup=3):
 
     num_obs = len(observations)
 
-    # Prepare inputs once for backbone/action_head warmup
-    collated_inputs = prepare_model_inputs(policy, observations[0])
-
     # Warmup backbone + action head
     for i in range(warmup):
         obs = observations[i % num_obs]
@@ -302,8 +299,11 @@ def benchmark_components(policy, observation, num_iterations=20, warmup=3):
         with torch.inference_mode():
             backbone_inputs, action_inputs = policy.model.prepare_input(collated_inputs)
             backbone_outputs = policy.model.backbone(backbone_inputs)
-            _ = policy.model.action_head.get_action(backbone_outputs, action_inputs)
+            policy.model.action_head.get_action(backbone_outputs, action_inputs)
     torch.cuda.synchronize()
+
+    if after_warmup is not None:
+        after_warmup()
 
     # Force GC before timing
     gc.collect()
@@ -388,32 +388,50 @@ def benchmark_components(policy, observation, num_iterations=20, warmup=3):
     }
 
 
-def benchmark_policy_e2e(policy, observation, num_iterations=20, warmup=10):
+def benchmark_policy_e2e(policy, observation, num_iterations=20, warmup=10, *, after_warmup=None):
     """Time a complete local policy call, including processing and action decoding."""
     observations = observation if isinstance(observation, list) else [observation]
+    for index in range(warmup):
+        with torch.inference_mode():
+            policy.get_action(observations[index % len(observations)])
+        torch.cuda.synchronize()
+    if after_warmup is not None:
+        after_warmup()
+
     samples = []
-    for index in range(warmup + num_iterations):
+    for index in range(warmup, warmup + num_iterations):
         obs = observations[index % len(observations)]
         torch.cuda.synchronize()
         started = time.perf_counter()
         with torch.inference_mode():
             policy.get_action(obs)
         torch.cuda.synchronize()
-        if index >= warmup:
-            samples.append((time.perf_counter() - started) * 1000)
+        samples.append((time.perf_counter() - started) * 1000)
     return {"e2e": np.array(samples)}
 
 
 def benchmark_backend(
-    policy, observation, num_iterations, warmup, flat_e2e, processing, *, operator_profile=False
+    policy,
+    observation,
+    num_iterations,
+    warmup,
+    flat_e2e,
+    processing,
+    *,
+    operator_profile=False,
+    after_warmup=None,
 ):
     if operator_profile:
         # This pass emits operator tables, never latency samples.
-        benchmark_components(policy, observation, 1, warmup)
+        benchmark_components(policy, observation, 1, warmup, after_warmup=after_warmup)
         return None
     if flat_e2e:
-        return benchmark_policy_e2e(policy, observation, num_iterations, warmup)
-    components = benchmark_components(policy, observation, num_iterations, warmup)
+        return benchmark_policy_e2e(
+            policy, observation, num_iterations, warmup, after_warmup=after_warmup
+        )
+    components = benchmark_components(
+        policy, observation, num_iterations, warmup, after_warmup=after_warmup
+    )
     components["data_processing"] = processing
     components["e2e"] = compute_e2e_from_components(components)
     return components
@@ -469,6 +487,7 @@ def run_action_head_parity_sample(policy, observation, seed, noise_cpu=None):
         embodiment_id=action_inputs.embodiment_id,
         backbone_output=backbone_output,
         action_input=action_inputs,
+        options=None,
         initial_noise=noise,
     )["action_pred"]
     return noise.detach().cpu(), output.detach().cpu()
@@ -605,7 +624,7 @@ def main(args: BenchmarkConfig | None = None):
     print(f"Model: {args.model_path}")
     print(f"Dataset: {args.dataset_path}")
     print(f"Iterations: {args.num_iterations}")
-    print(f"Warmup: {args.warmup}")
+    print(f"Warmup: {max(args.warmup, 10)} effective ({args.warmup} requested)")
     print(f"Use Trajectory: {args.use_trajectory}")
     print()
 
@@ -854,14 +873,15 @@ def main(args: BenchmarkConfig | None = None):
         )
         require_matching_denoising_steps(denoising_steps, compiled_steps)
         configure_compilation(policy_compiled.model.action_head, compile_target)
-        if parity_enabled:
+
+        def check_post_warmup_parity():
             _, parity_compiled_cpu = run_action_head_parity_sample(
                 policy_compiled, first_observation, args.seed, noise_cpu=parity_noise_cpu
             )
             parity = compare_compiled_action_head(
                 parity_eager_cpu, parity_compiled_cpu, atol=args.parity_atol, rtol=args.parity_rtol
             )
-            print("  Action-head parity: " + json.dumps(parity, sort_keys=True))
+            print("  Post-warmup action-head parity: " + json.dumps(parity, sort_keys=True))
             if parity["passed"] is False:
                 raise RuntimeError(f"{compile_target} failed parity; no compiled timing reported.")
 
@@ -874,6 +894,7 @@ def main(args: BenchmarkConfig | None = None):
             args.flat_e2e,
             shared_data_processing_times,
             operator_profile=operator_profile,
+            after_warmup=check_post_warmup_parity if parity_enabled else None,
         )
         report_backend(
             results, f"torch.compile ({compile_target})", components, compiled_steps, args.flat_e2e

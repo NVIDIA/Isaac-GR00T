@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 
 
-def _load_benchmark_helpers():
+def _load_benchmark_helpers(names=None, **dependencies):
     """Exercise the public benchmark helpers without importing GPU dependencies."""
     import ast
     import json
@@ -30,13 +30,18 @@ def _load_benchmark_helpers():
     import numpy as np
 
     source = Path(__file__).resolve().parents[3] / "scripts/deployment/benchmark_inference.py"
-    names = {"load_observation", "save_data_processing_reference", "load_data_processing_reference"}
+    if names is None:
+        names = {
+            "load_observation",
+            "save_data_processing_reference",
+            "load_data_processing_reference",
+        }
     tree = ast.parse(source.read_text())
     functions = [
         node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in names
     ]
     assert {node.name for node in functions} == names
-    namespace = {"json": json, "math": math, "Path": Path, "np": np}
+    namespace = {"json": json, "math": math, "Path": Path, "np": np, **dependencies}
     exec(compile(ast.Module(body=functions, type_ignores=[]), str(source), "exec"), namespace)
     return SimpleNamespace(**{name: namespace[name] for name in names})
 
@@ -94,3 +99,63 @@ def test_frozen_input_preserves_raw_pixels_and_ignores_processed_cache(tmp_path)
     template["video"]["image"] = np.zeros((2, 2), dtype=np.uint8)
     with pytest.raises(ValueError, match="shape/dtype"):
         loader.load_observation(path, template)
+
+
+@pytest.mark.parametrize("mode", ["flat", "components", "operator"])
+@pytest.mark.parametrize("fail", [False, True])
+def test_parity_runs_after_warmup_and_before_samples(mode, fail, monkeypatch):
+    from contextlib import nullcontext
+    import time
+    from types import SimpleNamespace
+
+    calls = []
+    fake_cuda = SimpleNamespace(synchronize=lambda: None)
+    fake_torch = SimpleNamespace(cuda=fake_cuda, inference_mode=nullcontext)
+    head = SimpleNamespace(get_action=lambda _backbone, obs: calls.append(obs))
+    policy = SimpleNamespace(
+        get_action=lambda obs: calls.append(obs),
+        model=SimpleNamespace(
+            prepare_input=lambda obs: (None, obs),
+            backbone=lambda _: None,
+            action_head=head,
+        ),
+    )
+    # Operator routing is tested here without installing Kineto/CUDA in the CPU job.
+    monkeypatch.delenv("GR00T_TORCH_PROFILE", raising=False)
+    import os
+
+    helpers = _load_benchmark_helpers(
+        {"benchmark_backend", "benchmark_policy_e2e", "benchmark_components"},
+        prepare_model_inputs=lambda _, obs: obs,
+        compute_e2e_from_components=lambda components: components["backbone"]
+        + components["action_head"],
+        os=os,
+        time=time,
+        torch=fake_torch,
+    )
+
+    def parity():
+        calls.append("parity")
+        if fail:
+            raise RuntimeError("failed parity")
+
+    def run():
+        return helpers.benchmark_backend(
+            policy,
+            ["A", "B"],
+            2,
+            2,
+            mode == "flat",
+            None,
+            operator_profile=mode == "operator",
+            after_warmup=parity,
+        )
+
+    if fail:
+        with pytest.raises(RuntimeError, match="failed parity"):
+            run()
+        assert calls == ["A", "B", "parity"]
+    else:
+        result = run()
+        assert calls == ["A", "B", "parity", "A"] + ([] if mode == "operator" else ["B"])
+        assert (result is None) == (mode == "operator")
