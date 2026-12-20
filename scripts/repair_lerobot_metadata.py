@@ -188,7 +188,7 @@ def _missing_required_files(
     missing = []
     for path in _required_episode_files(dataset_path, info, modality, episode_index):
         rel = path.relative_to(dataset_path).as_posix()
-        if rel not in existing_files:
+        if rel not in existing_files and not path.is_file():
             missing.append(rel)
     return missing
 

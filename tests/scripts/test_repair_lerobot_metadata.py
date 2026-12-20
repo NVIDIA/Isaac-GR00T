@@ -115,6 +115,20 @@ def test_repair_dataset_drops_episodes_with_missing_required_files(tmp_path: Pat
     assert not (dataset / "data/chunk-000/episode_000001.parquet").exists()
 
 
+def test_repair_dataset_respects_custom_video_path(tmp_path: Path) -> None:
+    dataset = _make_dataset(tmp_path)
+    info_path = dataset / "meta/info.json"
+    info = json.loads(info_path.read_text(encoding="utf-8"))
+    info["video_path"] = info["video_path"].replace("videos/", "recordings/")
+    _write_json(info_path, info)
+    (dataset / "videos").rename(dataset / "recordings")
+
+    result = repair_dataset(dataset, regenerate_stats=False, dry_run=True)
+
+    assert result.dropped_episodes == 1
+    assert "episode 1" in result.missing_examples[0]
+
+
 def test_repair_dataset_dry_run_does_not_rewrite_metadata(tmp_path: Path) -> None:
     dataset = _make_dataset(tmp_path)
     before = (dataset / "meta/episodes.jsonl").read_text(encoding="utf-8")
