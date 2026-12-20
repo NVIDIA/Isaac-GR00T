@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 500" role="img" aria-labelledby="title desc">
+  <title id="title">LIBERO-10 validation by device and stage</title>
+  <desc id="desc">The RTX 3090 Ti report remains unreplicated. The candidate rejects marker-off expanded runs. A100 PCIe had one final raw outlier. The SXM4 control passed final parity despite intermediate differences. The laptop retained a stable DiT input.</desc>
+  <rect width="960" height="500" fill="#f5f7fb"/>
+  <g font-family="sans-serif" fill="#152944">
+    <text x="28" y="40" font-size="24" font-weight="bold">LIBERO-10  /  What each check establishes</text>
+    <rect x="28" y="60" width="904" height="64" rx="6" fill="white"/>
+    <rect x="28" y="60" width="5" height="64" fill="#495675"/>
+    <text x="46" y="86" font-size="18" font-weight="bold">RTX 3090 Ti</text>
+    <text x="301" y="86" font-size="17" font-weight="bold" fill="#495675">Reported · 0014175</text>
+    <text x="46" y="110" font-size="16">Marker-off action head returned timing despite a mismatch. No same-card rerun.</text>
+    <rect x="28" y="132" width="904" height="64" rx="6" fill="white"/>
+    <rect x="28" y="132" width="5" height="64" fill="#495675"/>
+    <text x="46" y="158" font-size="18" font-weight="bold">Expanded targets</text>
+    <text x="301" y="158" font-size="17" font-weight="bold" fill="#495675">Guard · candidate</text>
+    <text x="46" y="182" font-size="16">Marker off stops the run before loading. Replay behavior remains unresolved.</text>
+    <rect x="28" y="204" width="904" height="64" rx="6" fill="white"/>
+    <rect x="28" y="204" width="5" height="64" fill="#495675"/>
+    <text x="46" y="230" font-size="18" font-weight="bold">A100 40 GB SXM4</text>
+    <text x="301" y="230" font-size="17" font-weight="bold" fill="#495675">Partial evidence</text>
+    <text x="46" y="254" font-size="16">DiT passed at 2 and 4 steps. Compile evidence was incomplete. No timing.</text>
+    <rect x="28" y="276" width="904" height="64" rx="6" fill="white"/>
+    <rect x="28" y="276" width="5" height="64" fill="#a1341d"/>
+    <text x="46" y="302" font-size="18" font-weight="bold">A100 80 GB PCIe</text>
+    <text x="301" y="302" font-size="17" font-weight="bold" fill="#a1341d">6/6 first observation · 5/6 sequence</text>
+    <text x="46" y="326" font-size="16">4-step DiT failed 1 raw element (max 0.03125). Decode and retained A passed.</text>
+    <rect x="28" y="348" width="904" height="64" rx="6" fill="white"/>
+    <rect x="28" y="348" width="5" height="64" fill="#096451"/>
+    <text x="46" y="374" font-size="18" font-weight="bold">A100 80 GB SXM4</text>
+    <text x="301" y="374" font-size="17" font-weight="bold" fill="#096451">Control · 4-step DiT</text>
+    <text x="46" y="398" font-size="16">Final actions passed. Intermediate decoder outliers by step were 0, 0, 1 and 6.</text>
+    <rect x="28" y="420" width="904" height="64" rx="6" fill="white"/>
+    <rect x="28" y="420" width="5" height="64" fill="#096451"/>
+    <text x="46" y="446" font-size="18" font-weight="bold">RTX 4060 Laptop</text>
+    <text x="301" y="446" font-size="17" font-weight="bold" fill="#096451">2-step DiT + I/O</text>
+    <text x="46" y="470" font-size="16">Concatenation created a distinct input. Its hash stayed stable across the marker.</text>
+  </g>
+</svg>
