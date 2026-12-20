@@ -561,10 +561,28 @@ class BenchmarkConfig:
     """Benchmark on full trajectory instead of single data point. This cycles through all steps in an episode for more realistic benchmarking."""
 
 
+def validate_batch_size(batch_size):
+    if type(batch_size) is not int or batch_size <= 0:
+        raise ValueError("batch_size must be a positive integer.")
+
+
+def batch_metadata(requested, observation):
+    validate_batch_size(requested)
+    sizes = {int(video.shape[0]) for video in observation["video"].values()}
+    if sizes != {requested}:
+        raise ValueError(f"Requested batch_size={requested}, observed camera batch sizes {sizes}.")
+    return {
+        "batch_size": requested,
+        "requested_batch_size": requested,
+        "effective_batch_size": sizes.pop(),
+    }
+
+
 def main(args: BenchmarkConfig | None = None):
     if args is None:
         args = tyro.cli(BenchmarkConfig)
 
+    validate_batch_size(args.batch_size)
     marker = getattr(getattr(torch, "compiler", None), "cudagraph_mark_step_begin", None)
     compile_target = resolve_compile_target(
         os.environ, skip_compile=args.skip_compile, marker_available=callable(marker)
@@ -741,7 +759,7 @@ def main(args: BenchmarkConfig | None = None):
         "action_horizon": action_horizon,
         "denoising_steps": denoising_steps,
         "dit_blocks": len(policy.model.action_head.model.transformer_blocks),
-        "batch_size": args.batch_size,
+        **batch_metadata(args.batch_size, first_observation),
         "camera_shapes": {
             key: list(value.shape) for key, value in first_observation["video"].items()
         },
