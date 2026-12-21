@@ -428,6 +428,35 @@ def _run_benchmark(cfg: PipelineConfig, engine_dir: str, embodiment_tag, log_fp)
 # ---------------------------------------------------------------------------
 
 
+# Minimum CUDA compute capability for TensorRT to build each quantized recipe:
+# FP8 Q/DQ needs Ada/Hopper (sm_89+), NVFP4 needs Blackwell (sm_100+).
+_MIN_COMPUTE_CAPABILITY = {"fp8": (8, 9), "nvfp4": (10, 0)}
+
+
+def _check_quantization_support(quantization: QuantizationPolicy) -> None:
+    """Raise if the local GPU cannot build engines for ``quantization``.
+
+    Without this, TensorRT rejects the FP8/NVFP4 ONNX only at build time and
+    the failure surfaces later as a missing ``.engine`` file.
+    """
+    if quantization == "none":
+        return
+    import torch
+
+    if not torch.cuda.is_available():
+        return
+    capability = torch.cuda.get_device_capability()
+    for component, precision in component_precisions(quantization).items():
+        required = _MIN_COMPUTE_CAPABILITY.get(precision)
+        if required is not None and capability < required:
+            raise ValueError(
+                f"--quantization {quantization} needs {precision.upper()} for '{component}', "
+                f"which requires compute capability >= {required[0]}.{required[1]}, but "
+                f"{torch.cuda.get_device_name()} is {capability[0]}.{capability[1]}. "
+                "Use --quantization none on this device."
+            )
+
+
 def main(cfg: PipelineConfig | None = None) -> None:
     if cfg is None:
         cfg = tyro.cli(PipelineConfig)
@@ -440,6 +469,7 @@ def main(cfg: PipelineConfig | None = None) -> None:
         raise ValueError(
             "--execution-profile optimized requires --export-mode action_head or full_pipeline"
         )
+    _check_quantization_support(cfg.quantization)
 
     # Parse steps
     valid_names = {s.value for s in Step}
