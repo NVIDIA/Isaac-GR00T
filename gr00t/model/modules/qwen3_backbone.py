@@ -25,10 +25,110 @@ logger = logging.getLogger(__name__)
 
 try:
     from transformers import Qwen3VLForConditionalGeneration
+    from transformers.models.qwen3_vl.modeling_qwen3_vl import Qwen3VLModel, Qwen3VLVisionModel
 
     _QWEN3VL_AVAILABLE = True
 except ImportError:
     _QWEN3VL_AVAILABLE = False
+
+
+# Distinct image grids kept per position table. A fine-tune sees a handful (one per
+# camera resolution); the cap only bounds memory when image sizes vary without limit.
+_POSITION_CACHE_MAX_GRIDS = 64
+
+
+def _positions_per_grid(
+    module: torch.nn.Module,
+    slot: str,
+    build,
+    grid_thw: torch.Tensor,
+    source: torch.Tensor,
+) -> torch.Tensor:
+    """Build a Qwen3-VL vision position table once per distinct ``(t, h, w)`` grid.
+
+    transformers 4.57 rebuilds ``fast_pos_embed_interpolate`` and ``rot_pos_emb`` for
+    every image of every batch in a Python loop over ``grid_thw``. On CUDA each
+    iteration reads grid sizes back to the host, so a 96-sample, 3-camera batch pays
+    for 288 iterations and thousands of device syncs while the GPU idles, to produce
+    rows that depend on nothing but the grid and the (frozen) table they index.
+
+    ``build`` is the stock method. Both tables are concatenations of independent
+    per-image blocks, so calling it one grid at a time and concatenating the cached
+    blocks in batch order returns the same tensor, value for value.
+
+    ``source`` is the tensor the table is derived from. Its device, dtype and version
+    counter are part of the key, so moving the model, casting it, or loading new
+    weights in place rebuilds the table. A trainable ``source`` is never cached: the
+    gradient has to flow through a fresh lookup on every step.
+    """
+    if source.requires_grad or torch.jit.is_tracing():
+        return build(grid_thw)
+
+    cache = module.__dict__.setdefault(slot, {})
+    state = (source.device, source.dtype, source._version, torch.is_inference_mode_enabled())
+    blocks = []
+    for row in grid_thw.tolist():  # the only host read: once per batch, not per image
+        key = (state, tuple(row))
+        block = cache.get(key)
+        if block is None:
+            if len(cache) >= _POSITION_CACHE_MAX_GRIDS:
+                cache.clear()
+            block = cache[key] = build(grid_thw.new_tensor([row])).detach()
+        blocks.append(block)
+    return torch.cat(blocks)
+
+
+if _QWEN3VL_AVAILABLE:
+
+    class _Qwen3VLVisionModelCachedPositions(Qwen3VLVisionModel):
+        """``Qwen3VLVisionModel`` that builds its position tables once per image grid.
+
+        Same weights, same outputs: only the per-image host loops are skipped for a
+        grid the model has already seen. See ``_positions_per_grid``.
+        """
+
+        def fast_pos_embed_interpolate(self, grid_thw):
+            return _positions_per_grid(
+                self,
+                "_gr00t_pos_embed_blocks",
+                super().fast_pos_embed_interpolate,
+                grid_thw,
+                self.pos_embed.weight,
+            )
+
+        def rot_pos_emb(self, grid_thw: torch.Tensor) -> torch.Tensor:
+            return _positions_per_grid(
+                self,
+                "_gr00t_rot_pos_blocks",
+                super().rot_pos_emb,
+                grid_thw,
+                self.rotary_pos_emb.inv_freq,
+            )
+
+    class _Qwen3VLModelHostRopeIndex(Qwen3VLModel):
+        """``Qwen3VLModel`` that computes the M-RoPE position ids on the host.
+
+        ``get_rope_index`` walks the batch sample by sample with ``.item()``,
+        ``.tolist()`` and boolean-mask indexing. On a CUDA ``input_ids`` every one of
+        those blocks until the device has drained its queue. The result is integer
+        index arithmetic on a few hundred tokens per sample, so it is computed on CPU
+        copies and moved to the device once: identical ids, two transfers instead of
+        about a dozen syncs per sample.
+        """
+
+        def get_rope_index(self, input_ids=None, *args, **kwargs):
+            if input_ids is None or input_ids.device.type == "cpu" or torch.jit.is_tracing():
+                return super().get_rope_index(input_ids, *args, **kwargs)
+
+            def on_host(value):
+                return value.cpu() if isinstance(value, torch.Tensor) else value
+
+            position_ids, rope_deltas = super().get_rope_index(
+                input_ids.cpu(),
+                *(on_host(value) for value in args),
+                **{name: on_host(value) for name, value in kwargs.items()},
+            )
+            return position_ids.to(input_ids.device), rope_deltas.to(input_ids.device)
 
 
 _GATED_BACKBONE_HINT = (
@@ -210,6 +310,9 @@ class Qwen3Backbone(torch.nn.Module):
         # Restore the fast vision patch-embed kernel on torch>=2.9. See method docstring.
         self._apply_vision_patch_embed_channels_last()
 
+        # Build vision position tables once per image grid and M-RoPE ids on the host.
+        self._apply_position_fast_paths()
+
     def _apply_vision_patch_embed_channels_last(self) -> None:
         """Force the Qwen3-VL vision patch-embed ``Conv3d`` to ``channels_last_3d``.
 
@@ -245,6 +348,27 @@ class Qwen3Backbone(torch.nn.Module):
                 "(torch>=2.9 cuDNN Conv3d perf workaround).",
                 patched,
             )
+
+    def _apply_position_fast_paths(self) -> None:
+        """Skip Qwen3-VL's per-image position loops for grids it has already seen.
+
+        Swaps the vision tower and the VL model onto subclasses that override only
+        the three position helpers (see ``_positions_per_grid`` and
+        ``_Qwen3VLModelHostRopeIndex``). Weights, module names and outputs are
+        unchanged, so checkpoints load and save exactly as before. Anything that is
+        not the stock transformers class is left alone.
+        """
+        visual = getattr(self.model, "visual", None)
+        if type(visual) is Qwen3VLVisionModel:
+            visual.__class__ = _Qwen3VLVisionModelCachedPositions
+        else:
+            logger.debug("Vision tower is %s; position tables are not cached.", type(visual))
+
+        vl_model = getattr(self.model, "model", None)
+        if type(vl_model) is Qwen3VLModel:
+            vl_model.__class__ = _Qwen3VLModelHostRopeIndex
+        else:
+            logger.debug("VL model is %s; M-RoPE ids stay on its device.", type(vl_model))
 
     def set_trainable_parameters(self, tune_llm: bool, tune_visual: bool, tune_top_llm_layers: int):
         self.tune_llm = tune_llm
