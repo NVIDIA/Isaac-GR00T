@@ -13,9 +13,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from contextlib import contextmanager, nullcontext
 import logging
+import os
 from typing import Any, Tuple
 
+from gr00t.configs.model.gr00t_n1d7 import Gr00tN1d7Config
+from gr00t.model.modules.dit import AlternateVLDiT, DiT, SelfAttentionTransformer
+from gr00t.model.modules.embodiment_conditioned_mlp import (
+    CategorySpecificMLP,
+    MultiEmbodimentActionEncoder,
+)
 import torch
 from torch import nn
 from torch.distributions import Beta
@@ -24,15 +32,26 @@ from transformers import AutoConfig, AutoModel, PreTrainedModel
 from transformers.feature_extraction_utils import BatchFeature
 import tree
 
-from gr00t.configs.model.gr00t_n1d7 import Gr00tN1d7Config
-from gr00t.model.modules.dit import AlternateVLDiT, DiT, SelfAttentionTransformer
-from gr00t.model.modules.embodiment_conditioned_mlp import (
-    CategorySpecificMLP,
-    MultiEmbodimentActionEncoder,
-)
-
 
 logger = logging.getLogger(__name__)
+
+
+@contextmanager
+def _nvtx_range(name: str):
+    """Emit optional profiler ranges without changing the default path."""
+    enabled = os.getenv("GR00T_NVTX_RANGES", "0") == "1" and torch.cuda.is_available()
+    torch_profile_enabled = (
+        os.getenv("GR00T_TORCH_PROFILE", "0") == "1" and torch.cuda.is_available()
+    )
+    profile_scope = torch.profiler.record_function(name) if torch_profile_enabled else nullcontext()
+    if enabled:
+        torch.cuda.nvtx.range_push(name)
+    try:
+        with profile_scope:
+            yield
+    finally:
+        if enabled:
+            torch.cuda.nvtx.range_pop()
 
 
 def _expand_action_mask(
@@ -397,6 +416,8 @@ class Gr00tN1d7ActionHead(nn.Module):
         backbone_output: BatchFeature,
         action_input: BatchFeature,
         options: dict[str, Any] | None = None,
+        *,
+        initial_noise: torch.Tensor | None = None,
     ) -> BatchFeature:
         """
         Generate actions using the flow matching diffusion process.
@@ -406,17 +427,25 @@ class Gr00tN1d7ActionHead(nn.Module):
             state_features: [B, state_horizon, input_embedding_dim]
             embodiment_id: [B] (embodiment IDs)
             backbone_output: Output from the backbone model
+            initial_noise: Optional fixed noise for controlled parity comparisons.
         """
         vl_embeds = backbone_features
 
         # Set initial actions as the sampled noise.
         batch_size = vl_embeds.shape[0]
         device = vl_embeds.device
-        actions = torch.randn(
-            size=(batch_size, self.config.action_horizon, self.action_dim),
-            dtype=vl_embeds.dtype,
-            device=device,
-        )
+        noise_shape = (batch_size, self.config.action_horizon, self.action_dim)
+        if initial_noise is None:
+            actions = torch.randn(size=noise_shape, dtype=vl_embeds.dtype, device=device)
+        else:
+            if (
+                initial_noise.shape != noise_shape
+                or initial_noise.dtype != vl_embeds.dtype
+                or initial_noise.device != device
+            ):
+                raise ValueError("initial_noise must match the action shape, dtype, and device.")
+            # RTC can update actions in-place; don't mutate the caller's fixed noise.
+            actions = initial_noise.clone()
 
         dt = 1.0 / self.num_inference_timesteps
         vel_strength = torch.ones_like(actions)
@@ -490,7 +519,8 @@ class Gr00tN1d7ActionHead(nn.Module):
             timesteps_tensor = torch.full(
                 size=(batch_size,), fill_value=t_discretized, device=device
             )
-            action_features = self.action_encoder(actions, timesteps_tensor, embodiment_id)
+            with _nvtx_range(f"gr00t.action_head.denoising_step.{t}.action_encoder"):
+                action_features = self.action_encoder(actions, timesteps_tensor, embodiment_id)
             # Add position embedding.
             if self.config.add_pos_embed:
                 pos_ids = torch.arange(action_features.shape[1], dtype=torch.long, device=device)
@@ -505,28 +535,34 @@ class Gr00tN1d7ActionHead(nn.Module):
             sa_embs = torch.cat((state_features, action_features), dim=1)
 
             # Run model forward.
-            if self.config.use_alternate_vl_dit:
-                model_output = self.model(
-                    hidden_states=sa_embs,
-                    encoder_hidden_states=vl_embeds,
-                    timestep=timesteps_tensor,
-                    image_mask=backbone_output.image_mask,
-                    backbone_attention_mask=backbone_output.backbone_attention_mask,
-                    hidden_attention_mask=hidden_attention_mask,
-                )
-            else:
-                model_output = self.model(
-                    hidden_states=sa_embs,
-                    encoder_hidden_states=vl_embeds,
-                    timestep=timesteps_tensor,
-                    encoder_attention_mask=(
-                        backbone_output.backbone_attention_mask
-                        if self.config.strict_vl_padding_mask
-                        else None
-                    ),
-                    hidden_attention_mask=hidden_attention_mask,
-                )
-            pred = self.action_decoder(model_output, embodiment_id)
+            if os.getenv("GR00T_CUDAGRAPH_STEP", "0") == "1" and hasattr(
+                torch.compiler, "cudagraph_mark_step_begin"
+            ):
+                torch.compiler.cudagraph_mark_step_begin()
+            with _nvtx_range(f"gr00t.action_head.denoising_step.{t}.dit"):
+                if self.config.use_alternate_vl_dit:
+                    model_output = self.model(
+                        hidden_states=sa_embs,
+                        encoder_hidden_states=vl_embeds,
+                        timestep=timesteps_tensor,
+                        image_mask=backbone_output.image_mask,
+                        backbone_attention_mask=backbone_output.backbone_attention_mask,
+                        hidden_attention_mask=hidden_attention_mask,
+                    )
+                else:
+                    model_output = self.model(
+                        hidden_states=sa_embs,
+                        encoder_hidden_states=vl_embeds,
+                        timestep=timesteps_tensor,
+                        encoder_attention_mask=(
+                            backbone_output.backbone_attention_mask
+                            if self.config.strict_vl_padding_mask
+                            else None
+                        ),
+                        hidden_attention_mask=hidden_attention_mask,
+                    )
+            with _nvtx_range(f"gr00t.action_head.denoising_step.{t}.action_decoder"):
+                pred = self.action_decoder(model_output, embodiment_id)
 
             pred_velocity = pred[:, -self.action_horizon :]
             if action_mask is not None:
@@ -567,7 +603,8 @@ class Gr00tN1d7ActionHead(nn.Module):
             BatchFeature containing:
                 - action_pred: [B, action_horizon, action_dim] predicted actions
         """
-        features = self._encode_features(backbone_output, action_input)
+        with _nvtx_range("gr00t.action_head.encode_features"):
+            features = self._encode_features(backbone_output, action_input)
         return self.get_action_with_features(
             backbone_features=features.backbone_features,
             state_features=features.state_features,

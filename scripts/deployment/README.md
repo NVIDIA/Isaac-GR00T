@@ -179,7 +179,8 @@ Median complete-policy-call latency for the `nvidia/GR00T-N1.7-LIBERO`
 `libero_10` checkpoint (32 DiT blocks): batch size 1, action horizon 40,
 four denoising steps, and two 256×256 camera inputs. Timings
 include preprocessing and action decoding, excluding RPC. `torch.compile` uses
-`max-autotune` on the action head; the backbone remains eager.
+`max-autotune` on the action head's DiT by default; the backbone remains eager.
+The table is not a validation of the experimental `dit_plus_io` or `action_head` targets.
 
 Values are milliseconds; an em dash means the configuration was not measured.
 
@@ -191,6 +192,9 @@ Values are milliseconds; an em dash means the configuration was not measured.
 | DGX Spark | 200.8 | 183.1 | 116.6 | — |
 | AGX Thor (MAXN) | 106.8 | 100.5 | 76.8 | 35.6 |
 | Jetson Orin (MAXN) | 357.9 | 224.3 | 149.0 | — |
+
+For development of compiled boundaries, follow the
+[GPU validation runbook](benchmark_validation.md) before publishing latency numbers.
 
 #### Measurement details
 

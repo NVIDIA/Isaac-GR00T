@@ -64,6 +64,15 @@ from gr00t.data.dataset.lerobot_episode_loader import LeRobotEpisodeLoader
 from gr00t.data.dataset.sharded_single_step_dataset import extract_step_data
 from gr00t.data.embodiment_tags import EmbodimentTag
 from gr00t.data.types import MessageType, VLAStepData
+from gr00t.deployment.benchmark_options import (
+    configure_denoising_steps,
+    require_matching_denoising_steps,
+    resolve_compile_target,
+    resolve_denoising_override,
+    resolve_operator_profile,
+    resolve_parity_validation,
+)
+from gr00t.deployment.benchmark_parity import compare_compiled_action_head
 from gr00t.deployment.modes import BenchmarkMode
 from gr00t.policy.gr00t_policy import Gr00tPolicy
 import numpy as np
@@ -186,26 +195,8 @@ def prepare_model_inputs(policy, observation, return_states=False):
 
 
 def get_device_name():
-    """Get short device name for table."""
-    if torch.cuda.is_available():
-        name = torch.cuda.get_device_name(0)
-        # Shorten common names
-        if "H100" in name:
-            return "H100"
-        elif "A100" in name:
-            return "A100"
-        elif "RTX 5090" in name:
-            return "RTX 5090"
-        elif "RTX 4090" in name:
-            return "RTX 4090"
-        elif "RTX 3090" in name:
-            return "RTX 3090"
-        elif "Orin" in name:
-            return "Jetson Orin"
-        else:
-            # Return first meaningful part
-            return name.split()[1] if len(name.split()) > 1 else name
-    return "CPU"
+    """Use the full GPU name so reports distinguish variants such as 3090 and 3090 Ti."""
+    return torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU"
 
 
 def compute_e2e_from_components(components):
@@ -260,7 +251,7 @@ def benchmark_data_processing(policy, observation, num_iterations=20, warmup=10)
     return np.array(times) * 1000
 
 
-def benchmark_components(policy, observation, num_iterations=20, warmup=3):
+def benchmark_components(policy, observation, num_iterations=20, warmup=3, *, after_warmup=None):
     """
     Benchmark component-wise timing.
     Returns dict with times for: backbone, action_head
@@ -283,9 +274,6 @@ def benchmark_components(policy, observation, num_iterations=20, warmup=3):
 
     num_obs = len(observations)
 
-    # Prepare inputs once for backbone/action_head warmup
-    collated_inputs = prepare_model_inputs(policy, observations[0])
-
     # Warmup backbone + action head
     for i in range(warmup):
         obs = observations[i % num_obs]
@@ -293,8 +281,11 @@ def benchmark_components(policy, observation, num_iterations=20, warmup=3):
         with torch.inference_mode():
             backbone_inputs, action_inputs = policy.model.prepare_input(collated_inputs)
             backbone_outputs = policy.model.backbone(backbone_inputs)
-            _ = policy.model.action_head.get_action(backbone_outputs, action_inputs)
+            policy.model.action_head.get_action(backbone_outputs, action_inputs)
     torch.cuda.synchronize()
+
+    if after_warmup is not None:
+        after_warmup()
 
     # Force GC before timing
     gc.collect()
@@ -302,13 +293,28 @@ def benchmark_components(policy, observation, num_iterations=20, warmup=3):
     # Benchmark backbone and action head (GPU-bound)
     backbone_times = []
     action_head_times = []
+    profile_enabled = os.getenv("GR00T_TORCH_PROFILE", "0") == "1"
+    backbone_profiler = None
+    action_profiler = None
 
     for i in range(num_iterations):
         obs = observations[i % num_obs]
         collated_inputs = prepare_model_inputs(policy, obs)
 
+        # Optional one-iteration operator profile. Keep it disabled by default
+        # because profiler instrumentation perturbs latency measurements.
         # Backbone timing
         torch.cuda.synchronize()
+        if profile_enabled and i == 0:
+            backbone_profiler = torch.profiler.profile(
+                activities=[
+                    torch.profiler.ProfilerActivity.CPU,
+                    torch.profiler.ProfilerActivity.CUDA,
+                ],
+                record_shapes=True,
+                with_stack=False,
+            )
+            backbone_profiler.start()
         start = time.perf_counter()
         with torch.inference_mode():
             backbone_inputs, action_inputs = policy.model.prepare_input(collated_inputs)
@@ -317,8 +323,29 @@ def benchmark_components(policy, observation, num_iterations=20, warmup=3):
         end = time.perf_counter()
         backbone_times.append(end - start)
 
+        if backbone_profiler is not None:
+            torch.cuda.synchronize()
+            backbone_profiler.stop()
+            print(
+                "\nOptional backbone operator profile (one iteration, sorted by self CUDA time):\n"
+                + backbone_profiler.key_averages(group_by_input_shape=True).table(
+                    sort_by="self_cuda_time_total", row_limit=30
+                )
+            )
+            backbone_profiler = None
+
         # Action head timing
         torch.cuda.synchronize()
+        if profile_enabled and i == 0:
+            action_profiler = torch.profiler.profile(
+                activities=[
+                    torch.profiler.ProfilerActivity.CPU,
+                    torch.profiler.ProfilerActivity.CUDA,
+                ],
+                record_shapes=True,
+                with_stack=False,
+            )
+            action_profiler.start()
         start = time.perf_counter()
         with torch.inference_mode():
             _ = policy.model.action_head.get_action(backbone_outputs, action_inputs)
@@ -326,48 +353,156 @@ def benchmark_components(policy, observation, num_iterations=20, warmup=3):
         end = time.perf_counter()
         action_head_times.append(end - start)
 
+        if action_profiler is not None:
+            torch.cuda.synchronize()
+            action_profiler.stop()
+            print(
+                "\nOptional action-head operator profile (one iteration, sorted by self CUDA time):\n"
+                + action_profiler.key_averages(group_by_input_shape=True).table(
+                    sort_by="self_cuda_time_total", row_limit=30
+                )
+            )
+            action_profiler = None
+
     return {
         "backbone": np.array(backbone_times) * 1000,
         "action_head": np.array(action_head_times) * 1000,
     }
 
 
-def benchmark_policy_e2e(policy, observation, num_iterations=20, warmup=10):
+def benchmark_policy_e2e(policy, observation, num_iterations=20, warmup=10, *, after_warmup=None):
     """Time a complete local policy call, including processing and action decoding."""
     observations = observation if isinstance(observation, list) else [observation]
+    for index in range(warmup):
+        with torch.inference_mode():
+            policy.get_action(observations[index % len(observations)])
+        torch.cuda.synchronize()
+    if after_warmup is not None:
+        after_warmup()
+
     samples = []
-    for index in range(warmup + num_iterations):
+    for index in range(warmup, warmup + num_iterations):
         obs = observations[index % len(observations)]
         torch.cuda.synchronize()
         started = time.perf_counter()
         with torch.inference_mode():
             policy.get_action(obs)
         torch.cuda.synchronize()
-        if index >= warmup:
-            samples.append((time.perf_counter() - started) * 1000)
+        samples.append((time.perf_counter() - started) * 1000)
     return {"e2e": np.array(samples)}
 
 
-def benchmark_backend(policy, observation, num_iterations, warmup, flat_e2e, processing):
+def benchmark_backend(
+    policy,
+    observation,
+    num_iterations,
+    warmup,
+    flat_e2e,
+    processing,
+    *,
+    operator_profile=False,
+    after_warmup=None,
+):
+    if operator_profile:
+        # This pass emits operator tables, never latency samples.
+        benchmark_components(policy, observation, 1, warmup, after_warmup=after_warmup)
+        return None
     if flat_e2e:
-        return benchmark_policy_e2e(policy, observation, num_iterations, warmup)
-    components = benchmark_components(policy, observation, num_iterations, warmup)
+        return benchmark_policy_e2e(
+            policy, observation, num_iterations, warmup, after_warmup=after_warmup
+        )
+    components = benchmark_components(
+        policy, observation, num_iterations, warmup, after_warmup=after_warmup
+    )
     components["data_processing"] = processing
     components["e2e"] = compute_e2e_from_components(components)
     return components
 
 
-def print_markdown_table(results, device_name, denoising_steps):
+def configure_compilation(action_head, target):
+    if target == "action_head":
+        compiled = torch.compile(action_head.get_action_with_features, mode="max-autotune")
+        horizon, action_dim = action_head.config.action_horizon, action_head.action_dim
+
+        def run_with_noise(*, backbone_features, initial_noise=None, **kwargs):
+            # Supply noise from outside the compiled graph in both timing and parity.
+            if initial_noise is None:
+                initial_noise = torch.randn(
+                    (backbone_features.shape[0], horizon, action_dim),
+                    dtype=backbone_features.dtype,
+                    device=backbone_features.device,
+                )
+            return compiled(
+                backbone_features=backbone_features, initial_noise=initial_noise, **kwargs
+            )
+
+        action_head.get_action_with_features = run_with_noise
+    else:
+        action_head.model.forward = torch.compile(action_head.model.forward, mode="max-autotune")
+        if target == "dit_plus_io":
+            for layer in (action_head.action_encoder, action_head.action_decoder):
+                layer.forward = torch.compile(layer.forward, mode="max-autotune")
+
+
+@torch.inference_mode()
+def run_action_head_parity_sample(policy, observation, seed, noise_cpu=None):
+    inputs = prepare_model_inputs(policy, observation)
+    backbone_inputs, action_inputs = policy.model.prepare_input(inputs)
+    backbone_output = policy.model.backbone(backbone_inputs)
+    head = policy.model.action_head
+    features = head._encode_features(backbone_output, action_inputs)
+    embeds = features.backbone_features
+    if noise_cpu is None:
+        # Private generator: the parity sample must not change subsequent timing's RNG state.
+        generator = torch.Generator(device=embeds.device).manual_seed(seed)
+        noise = torch.randn(
+            (embeds.shape[0], head.config.action_horizon, head.action_dim),
+            dtype=embeds.dtype,
+            device=embeds.device,
+            generator=generator,
+        )
+    else:
+        noise = noise_cpu.to(device=embeds.device)
+    output = head.get_action_with_features(
+        backbone_features=embeds,
+        state_features=features.state_features,
+        embodiment_id=action_inputs.embodiment_id,
+        backbone_output=backbone_output,
+        action_input=action_inputs,
+        options=None,
+        initial_noise=noise,
+    )["action_pred"]
+    return noise.detach().cpu(), output.detach().cpu()
+
+
+def report_backend(results, name, components, policy_steps, flat_e2e):
+    if components is None:
+        return
+    components["policy_denoising_steps"] = policy_steps
+    results[name] = components
+    e2e_median = np.median(components["e2e"])
+    metric = "Flat policy E2E" if flat_e2e else "Component sum (not flat E2E)"
+    print(f"  {metric}: {e2e_median:.0f} ms ({1000 / e2e_median:.1f} Hz)")
+    if not flat_e2e:
+        print(f"  Data Processing: {np.median(components['data_processing']):.0f} ms")
+        print(f"  Backbone:        {np.median(components['backbone']):.0f} ms")
+        print(f"  Action Head:     {np.median(components['action_head']):.0f} ms")
+
+
+def print_markdown_table(results, device_name, *, flat_e2e):
     """Print results as a markdown table using median for robustness."""
     print("\n" + "=" * 100)
     print("MARKDOWN TABLE (copy/paste into README)")
     print("=" * 100)
-    print(f"\nGR00T N1.7 Inference Timing ({denoising_steps} denoising steps):\n")
-
-    print("| Device | Mode | E2E |")
-    print("|--------|------|-----|")
+    print("\nGR00T N1.7 Inference Timing:\n")
+    metric = "Flat policy E2E" if flat_e2e else "Component sum (not flat E2E)"
+    print(f"| Device | Mode | Policy denoising steps | {metric} |")
+    print("|--------|------|------------------------|-----|")
     for mode, data in results.items():
-        print(f"| {device_name} | {mode} | {np.median(data['e2e']):.1f} ms |")
+        if "e2e" not in data:
+            continue
+        steps = data.get("policy_denoising_steps", "not recorded")
+        print(f"| {device_name} | {mode} | {steps} | {np.median(data['e2e']):.1f} ms |")
 
 
 @dataclass
@@ -407,6 +542,12 @@ class BenchmarkConfig:
     skip_compile: bool = False
     """Skip torch.compile benchmark (can take a while due to JIT compilation)."""
 
+    parity_atol: float | None = None
+    """Absolute tolerance against eager; required for experimental compile targets."""
+
+    parity_rtol: float | None = None
+    """Relative tolerance against eager; required for experimental compile targets."""
+
     batch_size: int = 1
     """Batch size for TRT inference. Must match the batch size used during ONNX export."""
 
@@ -420,9 +561,48 @@ class BenchmarkConfig:
     """Benchmark on full trajectory instead of single data point. This cycles through all steps in an episode for more realistic benchmarking."""
 
 
+def validate_batch_size(batch_size):
+    if type(batch_size) is not int or batch_size <= 0:
+        raise ValueError("batch_size must be a positive integer.")
+
+
+def batch_metadata(requested, observation):
+    validate_batch_size(requested)
+    sizes = {int(video.shape[0]) for video in observation["video"].values()}
+    if sizes != {requested}:
+        raise ValueError(f"Requested batch_size={requested}, observed camera batch sizes {sizes}.")
+    return {
+        "batch_size": requested,
+        "requested_batch_size": requested,
+        "effective_batch_size": sizes.pop(),
+    }
+
+
 def main(args: BenchmarkConfig | None = None):
     if args is None:
         args = tyro.cli(BenchmarkConfig)
+
+    validate_batch_size(args.batch_size)
+    marker = getattr(getattr(torch, "compiler", None), "cudagraph_mark_step_begin", None)
+    compile_target = resolve_compile_target(
+        os.environ, skip_compile=args.skip_compile, marker_available=callable(marker)
+    )
+
+    override_steps = resolve_denoising_override(
+        os.environ, has_trt_engine=bool(args.trt_engine_path)
+    )
+
+    parity_enabled = resolve_parity_validation(
+        os.environ, target=compile_target, atol=args.parity_atol, rtol=args.parity_rtol
+    )
+
+    operator_profile = resolve_operator_profile(os.environ, flat_e2e=args.flat_e2e)
+    if args.num_iterations < 1:
+        raise ValueError("--num-iterations must be positive.")
+    if operator_profile:
+        print("Operator trace only; no latency rows will be reported.")
+    elif args.use_trajectory:
+        print("Trajectory latency can include recompilation; it is not labeled steady-state.")
 
     policy_trt = None
     set_seed(args.seed)
@@ -446,7 +626,7 @@ def main(args: BenchmarkConfig | None = None):
     print(f"Model: {args.model_path}")
     print(f"Dataset: {args.dataset_path}")
     print(f"Iterations: {args.num_iterations}")
-    print(f"Warmup: {args.warmup}")
+    print(f"Warmup: {max(args.warmup, 10)} effective ({args.warmup} requested)")
     print(f"Use Trajectory: {args.use_trajectory}")
     print()
 
@@ -459,7 +639,7 @@ def main(args: BenchmarkConfig | None = None):
         strict=True,
     )
 
-    denoising_steps = policy.model.action_head.num_inference_timesteps
+    denoising_steps = configure_denoising_steps(policy.model.action_head, override_steps)
     action_horizon = policy.model.action_head.action_horizon
     print(f"Action Horizon: {action_horizon}")
     print(f"Denoising Steps: {denoising_steps}")
@@ -500,6 +680,8 @@ def main(args: BenchmarkConfig | None = None):
                 # Stop if we can't extract more steps (e.g., due to video frame requirements)
                 break
 
+        if not observations:
+            raise ValueError("--use-trajectory did not yield any complete observations.")
         print(f"Loaded trajectory with {len(observations)} steps")
         observation = observations  # Pass list to benchmark functions
     else:
@@ -577,7 +759,7 @@ def main(args: BenchmarkConfig | None = None):
         "action_horizon": action_horizon,
         "denoising_steps": denoising_steps,
         "dit_blocks": len(policy.model.action_head.model.transformer_blocks),
-        "batch_size": args.batch_size,
+        **batch_metadata(args.batch_size, first_observation),
         "camera_shapes": {
             key: list(value.shape) for key, value in first_observation["video"].items()
         },
@@ -601,7 +783,7 @@ def main(args: BenchmarkConfig | None = None):
     results = {}
 
     shared_data_processing_times = None
-    if not args.flat_e2e:
+    if not args.flat_e2e and not operator_profile:
         # ========================================
         # 0. Benchmark Data Processing (shared across all modes)
         # ========================================
@@ -658,32 +840,29 @@ def main(args: BenchmarkConfig | None = None):
         effective_warmup,
         args.flat_e2e,
         shared_data_processing_times,
+        operator_profile=operator_profile,
     )
-    results["PyTorch Eager"] = components
-
-    e2e_median = np.median(components["e2e"])
-    print(f"  E2E:             {e2e_median:.0f} ms ({1000 / e2e_median:.1f} Hz)")
-    if not args.flat_e2e:
-        print(f"  Data Processing: {np.median(components['data_processing']):.0f} ms")
-    if not args.flat_e2e:
-        print(f"  Backbone:        {np.median(components['backbone']):.0f} ms")
-    if not args.flat_e2e:
-        print(f"  Action Head:     {np.median(components['action_head']):.0f} ms")
+    report_backend(results, "PyTorch Eager", components, denoising_steps, args.flat_e2e)
 
     # ========================================
     # 2. torch.compile
     # ========================================
-    if not args.skip_compile:
+    if compile_target is not None:
         print("\n" + "-" * 50)
         print("Benchmarking torch.compile (mode='max-autotune')...")
         print("(This may take a while due to JIT compilation on first run)")
         print("-" * 50)
 
+        if parity_enabled:
+            parity_noise_cpu, parity_eager_cpu = run_action_head_parity_sample(
+                policy, first_observation, args.seed
+            )
+
         # Free the eager policy before loading the compiled instance to avoid
         # holding two full model copies in GPU memory simultaneously (OOM on Orin).
         del policy
-        torch.cuda.empty_cache()
         gc.collect()
+        torch.cuda.empty_cache()
 
         policy_compiled = Gr00tPolicy(
             model_path=args.model_path,
@@ -691,11 +870,24 @@ def main(args: BenchmarkConfig | None = None):
             device=device,
             strict=True,
         )
-        policy_compiled.model.action_head.model.forward = torch.compile(
-            policy_compiled.model.action_head.model.forward, mode="max-autotune"
+        compiled_steps = configure_denoising_steps(
+            policy_compiled.model.action_head, override_steps
         )
+        require_matching_denoising_steps(denoising_steps, compiled_steps)
+        configure_compilation(policy_compiled.model.action_head, compile_target)
 
-        # Compilation occurs during untimed warmup, with the same count as other modes.
+        def check_post_warmup_parity():
+            _, parity_compiled_cpu = run_action_head_parity_sample(
+                policy_compiled, first_observation, args.seed, noise_cpu=parity_noise_cpu
+            )
+            parity = compare_compiled_action_head(
+                parity_eager_cpu, parity_compiled_cpu, atol=args.parity_atol, rtol=args.parity_rtol
+            )
+            print("  Post-warmup action-head parity: " + json.dumps(parity, sort_keys=True))
+            if parity["passed"] is False:
+                raise RuntimeError(f"{compile_target} failed parity; no compiled timing reported.")
+
+        # Warm up the timing path; trajectory timing can still encounter unseen guards.
         components = benchmark_backend(
             policy_compiled,
             observation,
@@ -703,17 +895,12 @@ def main(args: BenchmarkConfig | None = None):
             effective_warmup,
             args.flat_e2e,
             shared_data_processing_times,
+            operator_profile=operator_profile,
+            after_warmup=check_post_warmup_parity if parity_enabled else None,
         )
-        results["torch.compile"] = components
-
-        e2e_median = np.median(components["e2e"])
-        print(f"  E2E:             {e2e_median:.0f} ms ({1000 / e2e_median:.1f} Hz)")
-        if not args.flat_e2e:
-            print(f"  Data Processing: {np.median(components['data_processing']):.0f} ms")
-        if not args.flat_e2e:
-            print(f"  Backbone:        {np.median(components['backbone']):.0f} ms")
-        if not args.flat_e2e:
-            print(f"  Action Head:     {np.median(components['action_head']):.0f} ms")
+        report_backend(
+            results, f"torch.compile ({compile_target})", components, compiled_steps, args.flat_e2e
+        )
 
     # ========================================
     # 3. TensorRT (if available)
@@ -734,8 +921,8 @@ def main(args: BenchmarkConfig | None = None):
             del policy
         except NameError:
             pass
-        torch.cuda.empty_cache()
         gc.collect()
+        torch.cuda.empty_cache()
 
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         policy_trt = Gr00tPolicy(
@@ -759,17 +946,16 @@ def main(args: BenchmarkConfig | None = None):
             trt_warmup,
             args.flat_e2e,
             shared_data_processing_times,
+            operator_profile=operator_profile,
         )
-        results[trt_label] = components
-
-        e2e_median = np.median(components["e2e"])
-        print(f"  E2E:             {e2e_median:.0f} ms ({1000 / e2e_median:.1f} Hz)")
-        if not args.flat_e2e:
-            print(f"  Data Processing: {np.median(components['data_processing']):.0f} ms")
-        if not args.flat_e2e:
-            print(f"  Backbone:        {np.median(components['backbone']):.0f} ms")
-        if not args.flat_e2e:
-            print(f"  Action Head:     {np.median(components['action_head']):.0f} ms")
+        # This is the policy setting, not a claim about the exported engine's steps.
+        report_backend(
+            results,
+            trt_label,
+            components,
+            policy_trt.model.action_head.num_inference_timesteps,
+            args.flat_e2e,
+        )
     elif args.trt_engine_path:
         print(f"\nTensorRT engine not found: {args.trt_engine_path}")
         print("To build engines for full pipeline, run:")
@@ -785,32 +971,39 @@ def main(args: BenchmarkConfig | None = None):
     # ========================================
     # Print Summary Tables
     # ========================================
-    print_markdown_table(results, device_name, denoising_steps)
+    if results and not operator_profile:
+        print_markdown_table(results, device_name, flat_e2e=args.flat_e2e)
 
-    # Detailed summary
-    print("\n" + "=" * 100)
-    print("DETAILED SUMMARY")
-    print("=" * 100)
-    print(f"\nHardware: {torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU'}")
-    print(f"Model: {args.model_path}")
-    print(f"Action Horizon: {action_horizon}")
-    print(f"Denoising Steps: {denoising_steps}")
-
-    for mode, data in results.items():
-        print(f"\n{mode}:")
-        e2e = data["e2e"]
+        # Detailed summary
+        print("\n" + "=" * 100)
+        print("DETAILED SUMMARY")
+        print("=" * 100)
         print(
-            f"  E2E:             median={np.median(e2e):.1f} ms, mean={np.mean(e2e):.1f} ± {np.std(e2e):.1f} ms, "
-            f"min={np.min(e2e):.1f}, max={np.max(e2e):.1f} ({1000 / np.median(e2e):.1f} Hz)"
+            f"\nHardware: {torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU'}"
         )
-        if not args.flat_e2e:
-            print(f"  Data Processing: {np.median(data['data_processing']):.2f} ms (median)")
-        if not args.flat_e2e:
-            print(f"  Backbone:        {np.median(data['backbone']):.2f} ms (median)")
-        if not args.flat_e2e:
-            print(f"  Action Head:     {np.median(data['action_head']):.2f} ms (median)")
+        print(f"Model: {args.model_path}")
+        print(f"Action Horizon: {action_horizon}")
 
-    print("\n" + "=" * 100)
+        metric = "Flat policy E2E" if args.flat_e2e else "Component sum (not flat E2E)"
+        for mode, data in results.items():
+            if "e2e" not in data:
+                continue
+            print(f"\n{mode}:")
+            print(f"  Policy denoising steps: {data.get('policy_denoising_steps', 'not recorded')}")
+            e2e = data["e2e"]
+            print(
+                f"  {metric}: median={np.median(e2e):.1f} ms, mean={np.mean(e2e):.1f} ± {np.std(e2e):.1f} ms, "
+                f"min={np.min(e2e):.1f}, max={np.max(e2e):.1f} ({1000 / np.median(e2e):.1f} Hz)"
+            )
+            if not args.flat_e2e:
+                print(f"  Data Processing: {np.median(data['data_processing']):.2f} ms (median)")
+            if not args.flat_e2e:
+                print(f"  Backbone:        {np.median(data['backbone']):.2f} ms (median)")
+            if not args.flat_e2e:
+                print(f"  Action Head:     {np.median(data['action_head']):.2f} ms (median)")
+
+        print("\n" + "=" * 100)
+
     if policy_trt is not None:
         from trt.trt_model_forward import close_tensorrt_engines
 
