@@ -83,7 +83,8 @@ class StateActionProcessor:
                 and stat_type in ["min", "max", "mean", "std", "q01", "q99"]
                 Example: {"gr1": {"state": {"left_arm": {"min": [...], "max": [...], ...}}}}
             use_percentiles: Whether to use percentiles (q01/q99) instead of min/max
-            clip_outliers: Whether to clip normalized values to [-1, 1]
+            clip_outliers: Whether to clip min/max normalized values to [-1, 1].
+                Mean/std normalized values are unbounded and never clipped.
             apply_sincos_state_encoding: Global flag to enable sin/cos encoding for states
         """
         self.modality_configs = parse_modality_configs(modality_configs)
@@ -411,8 +412,8 @@ class StateActionProcessor:
             else:
                 normalized = normalize_values_minmax(action[joint_group], params)
 
-            if self.clip_outliers:
-                normalized = np.clip(normalized, -1.0, 1.0)
+                if self.clip_outliers:
+                    normalized = np.clip(normalized, -1.0, 1.0)
 
             normalized_values[joint_group] = normalized
 

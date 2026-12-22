@@ -170,6 +170,28 @@ class TestActionNormalization:
                 recovered[key], raw[key], atol=1e-4, err_msg=f"Action roundtrip failed for {key}"
             )
 
+    def test_mean_std_action_is_not_clipped(self):
+        """clip_outliers bounds min/max values only; a z-score may exceed 1."""
+        modality_configs, statistics = _load_fixture_configs()
+        modality_configs[EMBODIMENT]["action"]["mean_std_embedding_keys"] = ["x"]
+        proc = StateActionProcessor(
+            modality_configs=modality_configs, statistics=statistics, clip_outliers=True
+        )
+        z_scores = np.array([[-2.5], [-1.0], [0.0], [1.0], [2.5]])
+        raw = {}
+        for key in modality_configs[EMBODIMENT]["action"]["modality_keys"]:
+            stats = statistics[EMBODIMENT]["action"][key]
+            raw[key] = np.array(stats["mean"]) + z_scores * np.array(stats["std"])
+        # "y" keeps min/max normalization, so its outlier must still be clipped.
+        raw["y"][-1] = np.array(statistics[EMBODIMENT]["action"]["y"]["max"]) + 1.0
+
+        normalized = proc.apply_action(raw, EMBODIMENT)
+        np.testing.assert_allclose(normalized["x"], z_scores, atol=1e-6)
+        assert normalized["y"][-1] == 1.0
+
+        recovered = proc.unapply_action(normalized, EMBODIMENT)
+        np.testing.assert_allclose(recovered["x"], raw["x"], atol=1e-6)
+
 
 class TestApplyConvenience:
     """Test the combined apply/unapply convenience methods."""
