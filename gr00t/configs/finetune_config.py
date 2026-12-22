@@ -144,6 +144,11 @@ class FinetuneConfig:
     dataloader_num_workers: int = 2
     """Number of parallel worker processes used for data loading."""
 
+    dataloader_prefetch_factor: int | None = None
+    """Batches each data loading worker keeps ready (torch default when None: 2).
+    Every ready batch sits in /dev/shm, so ``workers * prefetch_factor`` is what
+    overflows a small /dev/shm. Lower it to fit more workers in the same space."""
+
     learning_rate: float = 1e-4
     """Initial learning rate for optimizer."""
 
