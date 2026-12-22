@@ -14,7 +14,8 @@ The historical measurements used candidate `5f8b402` (tree
 The later SXM4 and laptop probes used that tree plus the isolated batch and diagnostic
 patch (SHA-256 `acc38c63d564e51e848b75d7d4420fa2372fc7ddaee4609670b405b0b84a164b`).
 The committed diagnostic includes additional CPU-tested field and shape checks.
-The GPU results predate these checks.
+The historical measurements and SXM4 control predate these checks.
+The PCIe retest below used the committed checks at `681eb09`.
 
 All candidate cases below used BF16, batch one, seed 42, PyTorch 2.9.0+cu128 and
 `TORCHINDUCTOR_EMULATE_PRECISION_CASTS=1` at launch. DiT used marker off.
@@ -28,6 +29,21 @@ A and B are episode 0 observations 0 and 10. Diagnostics reused fixed noise.
 | A100 80 GB PCIe | All six first-observation cases passed. Five of six independent sequence cases passed. Four-step DiT had 1/5,280 raw elements outside tolerance on A and repeated A, maximum absolute error 0.03125. Decoded actions passed. Retained A was unchanged after B. | Original signed value and index were lost. The sequence reused the eager model for compilation. |
 | A100 80 GB SXM4 | Four-step DiT passed raw and decoded A → A → B → A on the reloaded compiled policy. Maximum final A error 0.015625. Feature hashes matched. Independent trace showed four graph launches. | Decoder intermediates for A had 0, 0, 1 and 6 elements over the same diagnostic threshold by step. These tensors were [1,41,132] before slicing and integration. Final actions were [1,40,132]. This control cannot resolve the PCIe failure. |
 | RTX 4060 Laptop | Two-step DiT + I/O passed. The encoder produced [1,40,1536]. Concatenation produced a distinct [1,41,1536] tensor with unchanged address and hash across the marker and at DiT entry. | Additional snapshots synchronized the device. An independent trace counted six launches in total. Ownership by an individual module remains uncertain. |
+
+## Four-step DiT retest on A100 80 GB PCIe
+
+At `681eb09` the reloaded compiled policy failed the final raw gate before
+compiled timing. All three calls on A in the A, A, B, A sequence had the
+same single outlier among 5,280 values. At zero-based index `[0, 25, 77]`
+eager returned -2.109375 and compiled returned -2.140625. The absolute error
+was 0.03125 against an allowed 0.03109375. B and all decoded comparisons
+passed. The retained A output was unchanged after B.
+
+This retest recorded one FX graph cache miss. The failure stopped the run
+before the replay trace. The earlier PCIe run did not retain its failing index,
+so the two failures cannot be matched element by element. Subsequent Modal
+allocations returned SXM4 and stopped before model loading. The cause remains
+open. The SXM4 decoder differences above were intermediate values.
 
 ## Candidate timing
 

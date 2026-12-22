@@ -22,8 +22,8 @@
     <rect x="28" y="276" width="904" height="64" rx="6" fill="white"/>
     <rect x="28" y="276" width="5" height="64" fill="#a1341d"/>
     <text x="46" y="302" font-size="18" font-weight="bold">A100 80 GB PCIe</text>
-    <text x="301" y="302" font-size="17" font-weight="bold" fill="#a1341d">6/6 first observation · 5/6 sequence</text>
-    <text x="46" y="326" font-size="16">4-step DiT failed 1 raw element (max 0.03125). Decode and retained A passed.</text>
+    <text x="301" y="302" font-size="17" font-weight="bold" fill="#a1341d">Initial 6/6 single · 5/6 sequence</text>
+    <text x="46" y="326" font-size="16">Retest: 1 raw failure at [0, 25, 77]. Decoded actions and retained A passed.</text>
     <rect x="28" y="348" width="904" height="64" rx="6" fill="white"/>
     <rect x="28" y="348" width="5" height="64" fill="#096451"/>
     <text x="46" y="374" font-size="18" font-weight="bold">A100 80 GB SXM4</text>
