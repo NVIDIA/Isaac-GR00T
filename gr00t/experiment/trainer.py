@@ -214,6 +214,7 @@ class Gr00tTrainer(Trainer):
         # multiprocessing_context can only be used with num_workers > 0
         if self.args.dataloader_num_workers > 0:
             dataloader_params["multiprocessing_context"] = self.multiprocessing_context
+            dataloader_params["prefetch_factor"] = self.args.dataloader_prefetch_factor
 
         return torch.utils.data.DataLoader(self.train_dataset, **dataloader_params)
 

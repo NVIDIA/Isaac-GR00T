@@ -106,6 +106,8 @@ class TrainingConfig:
     # Hardware
     num_gpus: int = 1
     dataloader_num_workers: int = 2
+    # Batches each worker keeps ready in /dev/shm; None keeps the torch default (2).
+    dataloader_prefetch_factor: Optional[int] = None
 
     # Data handling
     remove_unused_columns: bool = False

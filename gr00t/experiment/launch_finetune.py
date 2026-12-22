@@ -108,6 +108,7 @@ if __name__ == "__main__":
     config.training.optim = "adamw_torch"
     config.training.global_batch_size = ft_config.global_batch_size
     config.training.dataloader_num_workers = ft_config.dataloader_num_workers
+    config.training.dataloader_prefetch_factor = ft_config.dataloader_prefetch_factor
     config.training.learning_rate = ft_config.learning_rate
     config.training.gradient_accumulation_steps = ft_config.gradient_accumulation_steps
     config.training.output_dir = ft_config.output_dir
