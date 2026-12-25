@@ -200,7 +200,9 @@ def evaluate_single_trajectory(
         return np.concatenate([np_dict[column] for column in columns], axis=-1)
 
     # plot the joints
-    state_joints_across_time = extract_state_joints(traj, [f"state.{key}" for key in state_keys])
+    state_joints_across_time = extract_state_joints(traj, [f"state.{key}" for key in state_keys])[
+        :actual_steps
+    ]
     gt_action_across_time = extract_state_joints(traj, [f"action.{key}" for key in action_keys])[
         :actual_steps
     ]
