@@ -14,9 +14,9 @@ Run inference with PyTorch or TensorRT acceleration for the GR00T N1.7 policy.
 | Platform | Installation |
 |----------|-------------|
 | **dGPU** (H100, A100, RTX 4090/5090, L20, RTX Pro 5000/6000, etc.) | `uv sync` — GPU deps (`flash-attn`, `onnx`, `tensorrt`) included |
-| **[Jetson Thor](https://developer.nvidia.com/embedded/jetson)** | [Jetson Thor Setup](#jetson-thor-setup) (Docker or bare metal) |
+| **[Jetson Thor](https://developer.nvidia.com/embedded/jetson-orin)** | [Jetson Thor Setup](#jetson-thor-setup) (Docker or bare metal) |
 | **[DGX Spark](https://developer.nvidia.com/dgx-spark)** | [DGX Spark Setup](#dgx-spark-setup) (Docker or bare metal) |
-| **[Jetson Orin](https://developer.nvidia.com/embedded/jetson)** | [Jetson Orin Setup](#jetson-orin-setup) (Docker or bare metal) |
+| **[Jetson Orin](https://developer.nvidia.com/embedded/jetson-orin)** | [Jetson Orin Setup](#jetson-orin-setup) (Docker or bare metal) |
 
 - dGPU local environment: use the installation commands below, then use the PyTorch or TensorRT commands in this guide
 - Thor Docker or bare metal: skip to [Jetson Thor Setup](#jetson-thor-setup)
