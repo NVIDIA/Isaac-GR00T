@@ -80,7 +80,7 @@ For development, small-scale fine-tuning, and edge deployment:
 | Component | Recommendation |
 |-----------|---------------|
 | Training | 1--4x L40 (48 GB) or RTX Pro 5000/6000 workstation |
-| Edge Deployment | [Jetson AGX Thor](https://developer.nvidia.com/embedded/jetson) Developer Kit (128 GB shared memory, Blackwell GPU) |
+| Edge Deployment | [Jetson AGX Thor](https://developer.nvidia.com/embedded/jetson-orin) Developer Kit (128 GB shared memory, Blackwell GPU) |
 | Storage | 500 GB+ SSD (datasets + checkpoints) |
 
 ### Center of Excellence
@@ -91,5 +91,5 @@ For production fine-tuning and high-throughput inference:
 |-----------|---------------|
 | Training | DGX with 8x H100/B200, or RTX Pro Server with 8x RTX Pro 6000 Blackwell |
 | Inference Server | H100 or H20 node with TensorRT Full Pipeline (35+ Hz per GPU) |
-| Edge Deployment | [Jetson AGX Thor](https://developer.nvidia.com/embedded/jetson) or [DGX Spark](https://developer.nvidia.com/dgx-spark) |
+| Edge Deployment | [Jetson AGX Thor](https://developer.nvidia.com/embedded/jetson-orin) or [DGX Spark](https://developer.nvidia.com/dgx-spark) |
 | Storage | Scalable networked storage (NFS/S3) for large-scale datasets |
