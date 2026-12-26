@@ -11,6 +11,7 @@ src/gr00t/logs/
 src/gr00t/dist/
 src/gr00t/docker/src/
 src/gr00t/gr00t_trt_deployment/
+src/gr00t/gr00t_executorch_deployment/
 src/gr00t/gr00tmetricbenchmarks/
 **/__pycache__/
 **/*.pyc
