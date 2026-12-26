@@ -98,19 +98,7 @@ class Gr00tN1d7Config(PretrainedConfig):
     use_alternate_vl_dit: bool = True  # True for AlternateVLDiT, False for DiT
     attend_text_every_n_blocks: int = 2
 
-    diffusion_model_cfg: dict = field(
-        default_factory=lambda: {
-            "positional_embeddings": None,
-            "num_layers": 16,
-            "num_attention_heads": 32,
-            "attention_head_dim": 48,
-            "norm_type": "ada_norm",
-            "dropout": 0.2,
-            "final_dropout": True,
-            "output_dim": 1024,
-            "interleave_self_attention": True,
-        }
-    )
+    diffusion_model_cfg: dict | None = None
 
     # Flow matching parameters
     num_inference_timesteps: int = 4
@@ -134,6 +122,18 @@ class Gr00tN1d7Config(PretrainedConfig):
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
+        if self.diffusion_model_cfg is None:
+            self.diffusion_model_cfg = {
+                "positional_embeddings": None,
+                "num_layers": 16,
+                "num_attention_heads": 32,
+                "attention_head_dim": 48,
+                "norm_type": "ada_norm",
+                "dropout": 0.2,
+                "final_dropout": True,
+                "output_dim": 1024,
+                "interleave_self_attention": True,
+            }
         for key, value in kwargs.items():
             setattr(self, key, value)
 
