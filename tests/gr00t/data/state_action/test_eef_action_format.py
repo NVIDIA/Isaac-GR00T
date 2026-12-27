@@ -81,6 +81,21 @@ def _random_pose() -> EndEffectorPose:
     )
 
 
+@pytest.mark.parametrize("quat", [[0.5, -0.5, 0.5, -0.5], [0.0, 1.0, 0.0, 0.0]])
+def test_pose_equality_ignores_quaternion_sign(quat):
+    pose = EndEffectorPose(rotation=quat, rotation_type="quat")
+    opposite = EndEffectorPose(rotation=-np.array(quat), rotation_type="quat")
+    assert pose == opposite
+
+
+def test_pose_equality_still_distinguishes_rotation_and_translation():
+    quat = [0.5, 0.5, 0.5, 0.5]
+    pose = EndEffectorPose(rotation=quat, rotation_type="quat")
+    # Changing only one component's sign changes the rotation.
+    assert pose != EndEffectorPose(rotation=[0.5, -0.5, 0.5, 0.5], rotation_type="quat")
+    assert pose != EndEffectorPose(translation=[1, 0, 0], rotation=quat, rotation_type="quat")
+
+
 # ---------------------------------------------------------------------------
 # TestEndEffectorPoseFromActionFormat
 # ---------------------------------------------------------------------------

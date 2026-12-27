@@ -719,8 +719,11 @@ class EndEffectorPose(Pose):
         return f"EndEffectorPose(translation={self.translation}, rotation_quat_wxyz={quat})"
 
     def __eq__(self, other) -> bool:
+        """Compare poses accounting for the two quaternion signs of each rotation."""
         if not isinstance(other, EndEffectorPose):
             return False
-        return np.allclose(self._translation, other._translation) and np.allclose(
-            self._rotation.as_quat(), other._rotation.as_quat()
-        )
+        if not np.allclose(self._translation, other._translation):
+            return False
+        q = self._rotation.as_quat()
+        other_q = other._rotation.as_quat()
+        return np.allclose(q, other_q) or np.allclose(q, -other_q)
