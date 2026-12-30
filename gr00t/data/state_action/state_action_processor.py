@@ -652,6 +652,16 @@ class StateActionProcessor:
             reference_frame = EndEffectorPose.from_action_format(reference_state, action_format)
 
         elif action_type == ActionType.NON_EEF:
+            # JointPose converts to float64 before subtraction. Keep the chunk
+            # validation for empty, mismatched or unsupported inputs.
+            if (
+                action_format == ActionFormat.DEFAULT
+                and len(action)
+                and action.shape[1] == len(reference_state)
+            ):
+                return np.asarray(action, dtype=np.float64, order="C") - np.asarray(
+                    reference_state, dtype=np.float64
+                )
             action_chunking = JointActionChunk([JointPose(m) for m in action])
             reference_frame = JointPose(reference_state)
 
@@ -682,6 +692,14 @@ class StateActionProcessor:
             reference_frame = EndEffectorPose.from_action_format(reference_state, action_format)
 
         elif action_type == ActionType.NON_EEF:
+            if (
+                action_format == ActionFormat.DEFAULT
+                and len(action)
+                and action.shape[1] == len(reference_state)
+            ):
+                return np.asarray(reference_state, dtype=np.float64) + np.asarray(
+                    action, dtype=np.float64, order="C"
+                )
             rel_action = JointActionChunk([JointPose(pose) for pose in action])
             reference_frame = JointPose(reference_state)
 

@@ -24,6 +24,7 @@ import json
 from pathlib import Path
 
 from gr00t.data.state_action.state_action_processor import StateActionProcessor
+from gr00t.data.types import ActionFormat, ActionType
 import numpy as np
 import pytest
 
@@ -287,3 +288,24 @@ class TestTrainEvalMode:
         processor.eval()
         processor.train()
         assert processor.training is True
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64, np.int16])
+def test_joint_chunk_conversion_uses_float64(processor, dtype):
+    action = np.array([[1, 2], [3, 4], [5, 6]], dtype=dtype).T
+    state = np.array([2, 4, 6], dtype=dtype)
+    args = (state, ActionType.NON_EEF, ActionFormat.DEFAULT)
+    relative = processor._convert_to_relative_action(action, *args)
+    absolute = processor._convert_to_absolute_action(relative, *args)
+
+    np.testing.assert_array_equal(relative, action.astype(np.float64) - state, strict=True)
+    np.testing.assert_array_equal(absolute, action.astype(np.float64), strict=True)
+    assert not np.shares_memory(relative, action)
+    assert not np.shares_memory(absolute, relative)
+
+
+def test_joint_chunk_rejects_broadcastable_reference(processor):
+    with pytest.raises(ValueError, match="joint dimensions"):
+        processor._convert_to_relative_action(
+            np.ones((2, 3)), np.ones(1), ActionType.NON_EEF, ActionFormat.DEFAULT
+        )
