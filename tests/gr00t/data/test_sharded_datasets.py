@@ -475,6 +475,35 @@ class TestShardedMixtureDataset:
 class TestShardedSingleStepDataset:
     """Test sharding logic with mocked episode loader."""
 
+    def test_extract_step_data_stacks_padded_numeric_rows(self):
+        from gr00t.data.dataset.sharded_single_step_dataset import extract_step_data
+        from gr00t.data.embodiment_tags import EmbodimentTag
+        from gr00t.data.types import ModalityConfig
+        import pandas as pd
+
+        rows = np.arange(8, dtype=np.float64).reshape(2, 4)[:, ::2]
+        episode = pd.DataFrame(
+            {"state.x": [1, 2], "action.arm": list(rows), "language.task": ["a", "b"]},
+            index=[10, 20],
+        )
+        configs = {
+            "state": ModalityConfig(delta_indices=[0], modality_keys=["x"]),
+            "action": ModalityConfig(delta_indices=[0, 1, 2], modality_keys=["arm"]),
+            "language": ModalityConfig(delta_indices=[0], modality_keys=["task"]),
+        }
+        step = extract_step_data(
+            episode, 0, configs, EmbodimentTag.NEW_EMBODIMENT, allow_padding=True
+        )
+        np.testing.assert_array_equal(
+            step.states["x"], np.array([[1]], dtype=np.float32), strict=True
+        )
+        np.testing.assert_array_equal(
+            step.actions["arm"], rows[[0, 1, 1]].astype(np.float32), strict=True
+        )
+        assert step.text == "a"
+        step.actions["arm"][1, 0] = -1
+        assert rows[1, 0] == step.actions["arm"][2, 0] == 4
+
     def test_shard_creation(self):
         from gr00t.data.embodiment_tags import EmbodimentTag
         from gr00t.data.types import ModalityConfig
