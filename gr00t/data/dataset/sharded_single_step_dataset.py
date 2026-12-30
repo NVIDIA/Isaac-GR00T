@@ -48,12 +48,9 @@ def extract_step_data(
                     f"{modality}.{key} not found in episode data, available keys: {episode_data.columns}"
                 )
             if modality in ["state", "action"]:
-                # Stack arrays for numerical modalities
+                # Stack the selected rows once, casting directly into the output buffer.
                 step_data[modality][key] = np.vstack(
-                    [
-                        np.array(modality_data.iloc[i]).astype(np.float32)
-                        for i in range(len(modality_data))
-                    ]
+                    modality_data.tolist(), dtype=np.float32, casting="unsafe"
                 )
             else:
                 # Keep as lists for other modalities (video, language)
