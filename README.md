@@ -583,6 +583,16 @@ Then run the benchmark's own `setup_*.sh` script, linked from each simulation be
 - [SimplerEnv](examples/SimplerEnv/README.md) — Google Robot (Fractal) and WidowX (Bridge)
 - [SO100](examples/SO100/README.md) — SO100 custom embodiment workflow
 
+#### SO-101 (external evaluation)
+
+[![GR00T N1.7 on RoboColosseum SO-101, 82.4% success after fine-tuning](https://img.shields.io/badge/RoboColosseum%20%C2%B7%20SO--101-82.4%25%20success-436817)](https://physicalysis.com/tools/robocolosseum?arm=so101&model=groot)
+
+RoboColosseum fine-tuned GR00T N1.7 separately for five SO-101 tasks. It completed **103 of 125 trials**, the highest observed success rate among the five policies on this arm ([Table 2](https://arxiv.org/html/2611.02497v1#S4.T2)).
+
+To inspect the cube-stacking setup, see the [LeRobot checkpoint at step 40,000](https://huggingface.co/RoboColosseum/so101-stack-cubes-gr00t-n1.7/tree/034ea4cb23b8e63f9994029511443cb4c18e694e/checkpoints/040000/pretrained_model) and [RoboColosseum’s configuration](https://github.com/RoboColosseum/robocolosseum-finetune-so101/blob/7733d412f45d634c10c297a9e86adcf7085d8162/models/example_lerobot.env). The `CHECKPOINT_stack_cubes` entry points to the local `pretrained_model` directory. In the [trial log](https://huggingface.co/datasets/RoboColosseum/RoboColosseum-25K/blob/92ce78c1e34068547a8a7759736671081373316b/fine-tune/so101-finetuning-rollouts/results.csv), a score of 4 means full completion.
+
+[Compare front and wrist views of all 25 cube-stacking trials on Physicalysis](https://physicalysis.com/tools/robocolosseum?arm=so101&model=groot&task=stack_cubes).
+
 <details>
 <summary><strong>Adding a New Sim Benchmark</strong></summary>
 
