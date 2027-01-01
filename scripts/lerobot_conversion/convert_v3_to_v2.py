@@ -219,6 +219,12 @@ def convert_data(
                     f"episode_index={episode_index}, length={length}"
                 )
 
+            if stop > table.num_rows:
+                raise ValueError(
+                    f"Episode extends beyond {source_path}: episode_index={episode_index}, "
+                    f"stop={stop}, num_rows={table.num_rows}"
+                )
+
             episode_table = table.slice(start, length)
 
             dest_chunk = episode_index // chunks_size

@@ -23,6 +23,8 @@ import sys
 from types import ModuleType
 from unittest.mock import Mock
 
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
 
@@ -157,6 +159,25 @@ def test_rejects_resolved_path_escapes(converter, tmp_path, monkeypatch, escape)
         converter._extract_video_segment(src, dst, 0.0, 0.2, root=root, new_root=new_root)
     assert canary.read_bytes() == b"canary"
     run.assert_not_called()
+
+
+def test_convert_data_rejects_truncated_episode(converter, tmp_path):
+    root, new_root = tmp_path / "dataset", tmp_path / "converted"
+    src = root / "data/chunk-000/file-001.parquet"
+    src.parent.mkdir(parents=True)
+    pq.write_table(pa.table({"index": [10, 11, 12]}), src)
+    data_file = {"data/chunk_index": 0, "data/file_index": 1}
+    records = [
+        {**data_file, "episode_index": 4, "dataset_from_index": 10, "dataset_to_index": 12},
+        {**data_file, "episode_index": 5, "dataset_from_index": 12, "dataset_to_index": 14},
+    ]
+
+    with pytest.raises(ValueError, match="episode_index=5, stop=4, num_rows=3"):
+        converter.convert_data(root, new_root, records, 1000)
+
+    out = new_root / "data/chunk-000"
+    assert pq.read_table(out / "episode_000004.parquet")["index"].to_pylist() == [10, 11]
+    assert not (out / "episode_000005.parquet").exists()
 
 
 def test_normal_video_conversion(converter, tmp_path, monkeypatch):
